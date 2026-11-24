@@ -656,8 +656,8 @@ def read_dmx_file(
     """
     Read a legacy VDAP DMX waveform file.
 
-    If fix=True, fill missing network codes with defaultnet and convert
-    samples to float before subtracting the legacy 2048-count offset.
+    If fix=True, fill missing network codes with defaultnet and subtract the
+    legacy 2048-count offset, keeping the samples as int32 counts.
 
     A failed regular read optionally falls back to a validated prefix. Partial
     results emit a RuntimeWarning and carry stats.dmx_recovery provenance.
@@ -701,7 +701,8 @@ def read_dmx_file(
             if network is None or network.strip().lower() in ("", "unk"):
                 tr.stats.network = defaultnet
 
-            tr.data = tr.data.astype(float) - 2048.0
+            # Counts stay integer: 12-bit samples less the offset are exact in int32.
+            tr.data = tr.data.astype(np.int32) - 2048
 
     if verbose:
         print(f"Read successful: {len(st)} trace(s)")

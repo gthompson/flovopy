@@ -110,7 +110,7 @@ def unmask_gaps(
     Parameters
     ----------
     trace
-        Input ObsPy Trace. If data are not masked, the trace is returned unchanged.
+        Input ObsPy Trace. Integer data stay integer (int32); other data become float32.
     fill_value
         Value used to replace masked samples.
     inplace
@@ -124,10 +124,14 @@ def unmask_gaps(
     tr = trace if inplace else trace.copy()
 
     data = tr.data
+    # Integer samples (digital counts) stay int32, so MiniSEED can use STEIM
+    # compression and integer-only servers (e.g. Winston) accept them.
+    integer = data.dtype.kind in 'iu'
     if np.ma.isMaskedArray(data):
-        tr.data = np.asarray(data.filled(fill_value), dtype=np.float32)
+        keep_int = integer and float(fill_value).is_integer()
+        tr.data = np.asarray(data.filled(fill_value), dtype=np.int32 if keep_int else np.float32)
     else:
-        tr.data = np.asarray(data, dtype=np.float32)
+        tr.data = np.asarray(data, dtype=np.int32 if integer else np.float32)
 
     tr.stats.npts = len(tr.data)
     return tr

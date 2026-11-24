@@ -46,6 +46,13 @@ class BookkeepingTests(unittest.TestCase):
             self.assertEqual(index.loc['91060100', 'dropped_traces'], 2)
             self.assertIn(':flat', index.loc['91060100', 'dropped_trace_ids'])
             self.assertEqual(r['summary']['empty'], 2)
+            # Counts are written as integers (STEIM2), offset removed exactly.
+            from obspy import read
+            wav = next(f for f in (p / 'WAV').rglob('*') if f.is_file())
+            tr = read(str(wav), details=True)[0]
+            self.assertEqual(tr.stats.mseed.encoding, 'STEIM2')
+            self.assertEqual(tr.data.dtype, np.int32)
+            self.assertEqual(tr.data.tolist(), [0, 1, 2, -1])
 
 
 if __name__ == '__main__':
