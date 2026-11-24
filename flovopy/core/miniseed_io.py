@@ -101,6 +101,35 @@ def _downcast_float64_to_float32(obj: Stream | Trace) -> Stream | Trace:
     return _return_same_type(obj, st)
 
 
+_FLOAT_ENCODINGS = {"FLOAT32", "FLOAT64", "4", "5"}
+
+
+def integer_valued_to_int32(obj: Stream | Trace) -> tuple[Stream | Trace, list[str]]:
+    """
+    Store float traces whose samples are all whole numbers as int32.
+
+    Raw digital data are integer counts, but processing (offset removal, gap
+    filling, merging) often leaves them as floats. If every sample of a float
+    trace is finite, integral and within the int32 range, the trace is cast to
+    int32 so MiniSEED is written with STEIM compression; the values are
+    unchanged. Other traces are left as they are.
+
+    Returns the converted object (same top-level type) and the IDs converted.
+    """
+    st = _as_stream(obj.copy())
+    info = np.iinfo(np.int32)
+    converted = []
+    for tr in st:
+        data = tr.data
+        if np.ma.isMaskedArray(data) or data.dtype.kind != "f" or data.size == 0:
+            continue
+        if np.all(np.isfinite(data)) and np.all(data == np.round(data)) \
+                and data.min() >= info.min and data.max() <= info.max:
+            tr.data = data.astype(np.int32)
+            converted.append(tr.id)
+    return _return_same_type(obj, st), converted
+
+
 def merge_max(st: Stream) -> Stream:
     """
     Merge traces with identical IDs by taking the sample-wise maximum
@@ -422,11 +451,17 @@ def write_mseed(
     reclen: Optional[int] = None,
     bypass_processing: bool = False,
     use_preprocess_pipeline: bool = False,
+    integer_if_exact: bool = True,
     verbose: bool = False,
     **pipeline_kwargs,
 ):
     """
     Write a Trace or Stream to MiniSEED.
+
+    Float traces whose samples are all whole numbers within int32 (raw counts
+    that passed through float arithmetic) are written as int32 with STEIM
+    compression, unless ``integer_if_exact=False`` or a float ``encoding`` is
+    requested. Their values are unchanged.
 
     This function can operate in two modes:
 
@@ -496,6 +531,11 @@ def write_mseed(
         enc_upper = encoding.upper() if isinstance(encoding, str) else None
         if enc_upper != "FLOAT64":
             obj = _downcast_float64_to_float32(obj)
+
+    if integer_if_exact and str(encoding).upper() not in _FLOAT_ENCODINGS:
+        obj, converted = integer_valued_to_int32(obj)
+        if verbose and converted:
+            print(f"[write_mseed] integer-valued float traces written as int32: {', '.join(converted)}")
 
     write_kwargs = {"format": "MSEED"}
     if encoding is not None:
