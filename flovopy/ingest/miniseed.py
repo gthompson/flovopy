@@ -1,7 +1,8 @@
 """Generic recursive MiniSEED -> staged daily SDS -> transactional master merge.
 
 Input traces must already have correct NET.STA.LOC.CHA identifiers. No
-instrument-specific decoding or remapping is performed.
+instrument-specific decoding or remapping is performed here; callers may pass a
+``trace_hook`` (e.g. Centaur SEED band codes, see flovopy.ingest.seedcodes).
 """
 from __future__ import annotations
 
@@ -49,8 +50,11 @@ def _scan(source, db, patterns, *, strict, errors, counts):
 
 
 def stage_miniseed_tree(input_root, staging_sds, *, patterns=('*.mseed', '*.miniseed', '*.ms'),
-                        dry_run=False, strict=True, verbose=True, write_mode='merge'):
+                        dry_run=False, strict=True, verbose=True, write_mode='merge', trace_hook=None):
     """Index by actual UTC trace time, read and merge one day at a time.
+
+    ``trace_hook(stream)``, if given, is applied to each file's traces right after reading (e.g.
+    :func:`flovopy.ingest.seedcodes.rename_stream` for Centaur SEED band codes).
 
     Existing staging files are updated by EnhancedSDSClient. Source files are
     never modified. In strict mode scan/read errors abort before a final merge.
@@ -83,6 +87,8 @@ def stage_miniseed_tree(input_root, staging_sds, *, patterns=('*.mseed', '*.mini
                 for filename in paths:
                     try:
                         raw = read(filename, format='MSEED')
+                        if trace_hook is not None:
+                            raw = trace_hook(raw)
                         for tr in raw:
                             # Exclusive day end: preserve samples on next UTC day.
                             piece = tr.slice(starttime=start, endtime=end - tr.stats.delta,
