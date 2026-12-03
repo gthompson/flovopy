@@ -18,6 +18,35 @@ from flovopy.stationmetadata.infrabsu import (
     get_infrabsu_centaur,
 )
 from collections import defaultdict
+from flovopy.stationmetadata.sensors import ChaparralM25
+
+# Centaur input ranges (peak-to-peak volts) that the NRL has responses for.
+#   40 Vpp -> preamp x1  -> 4.0e5 counts/V
+#    1 Vpp -> preamp x40 -> 1.6e7 counts/V
+CENTAUR_INPUT_RANGES_VPP = (1.0, 40.0)
+
+
+def centaur_input_range(row) -> float:
+    """Return the Centaur input range (Vpp) of a metadata row, or raise ValueError.
+
+    A blank, NaN or unexpected value is an error. Until 2026-11 a blank 'vpp' was silently treated
+    as 40 Vpp, which is a 40x error on any channel actually run at 1 Vpp. The KSC audit
+    (KSCRocketSeismoHydrology/03_stationxml/audit/AUDIT_REPORT.md) found DVEL1-3, RBLAB and
+    BCHH3 infrasound recorded at 1 Vpp while the metadata was blank or said 40, so a guessed
+    default is not safe: every Centaur row must state its input range.
+    """
+    raw = row.get("vpp", None)
+    try:
+        vpp = float(raw)
+    except (TypeError, ValueError):
+        vpp = float("nan")
+    if vpp not in CENTAUR_INPUT_RANGES_VPP:
+        raise ValueError(
+            f"{row.get('network')}.{row.get('station')}.{row.get('location')}.{row.get('channel')}: "
+            f"Centaur input range vpp={raw!r}; must be 1 or 40. Look it up (Centaur-written "
+            "response XML, field notes, or launch amplitudes against a neighbour) - do not guess."
+        )
+    return vpp
 
 
 def NRL2inventory(
@@ -254,8 +283,9 @@ def sensor_type_dispatch(
     elev = float(row.get("elev", 0.0))
     depth = float(row.get("depth", 0.0))
     fsamp = float(row.get("fsamp", 100.0))
-    vpp = float(row.get("vpp", 40.0))
     datalogger = str(row.get('datalogger', '')).strip()
+    # Strict: a Centaur row must say 1 or 40 Vpp (no default; see centaur_input_range).
+    vpp = centaur_input_range(row) if datalogger.lower() == "centaur" else float("nan")
     sensor = str(row.get('sensor', '')).strip()
     ondate = row.get("ondate", UTCDateTime("2000-01-01"))
     offdate = row.get("offdate", UTCDateTime("2100-01-01"))
@@ -323,13 +353,38 @@ def sensor_type_dispatch(
         )
 
         # --- Chaparral M-25 overall sensitivity (counts/Pa) ---
-        # Sensor: 0.05 V/Pa
-        SENSOR_V_PER_PA = 0.05
+        # Sensor: 0.4 V/Pa (low-gain output), taken from sensors.ChaparralM25().
+        #
+        # CHANGED 2026-11 from 0.05 V/Pa to 0.4 V/Pa. Why:
+        #   * 0.4 V/Pa is the Chaparral Model 25 low-gain sensitivity: it is what the NRL entry
+        #     used just above to build this response says ('Chaparral Physics', '25',
+        #     'Low: 0.4 V/Pa'), and what sensors.ChaparralM25() has always returned. The old
+        #     0.05 here overrode both and scaled the NRL stage gains down by 8x.
+        #   * We found no source for 0.05 V/Pa. The same value is in librockets.py (KSC repo),
+        #     so it was probably copied from there.
+        #   * Measured: at KSC, BCHH1 had a Chaparral M25 (DD1) next to an infraBSU (DD2) on the
+        #     same Centaur at 40 Vpp, 2017-2020. Ratio of launch peak counts (0.5 Hz high-pass),
+        #     converted to the M25 sensitivity implied by the infraBSU's 46 uV/Pa:
+        #       - launches small enough not to clip the M25 (peak < ~45 Pa): 0.37-0.45 V/Pa
+        #         (2018-08-12 Delta IV 0.39, 2019-03-02 Falcon 9 0.37, 2019-03-16 Delta IV 0.40,
+        #         2019-08-22 Delta IV 0.40, 2019-07-02 Ascent Abort-2 0.45);
+        #       - larger launches give 0.11-0.28 V/Pa because the M25 output (+/-18 V) clips and
+        #         its peak is cut off, so they are lower bounds, not estimates.
+        #     No launch implies 0.05 V/Pa. With 0.4 V/Pa, notebook 20 of the KSC ensemble paper
+        #     gets 8.85 Pa (Chaparral) vs 8.87 Pa (infraBSU) at BCHH1 for Ascent Abort-2.
+        #     At BCHH4 (2022) the unclipped launches give 0.26-0.29 V/Pa; that ~30% shortfall
+        #     is not explained (sensor, site or cabling) and is not corrected here.
+        #     Data: KSCRocketSeismoHydrology 03_stationxml/audit/T3_chaparral.csv and
+        #     AUDIT_REPORT.md ("Chaparral M25").
+        #   * Consequence: at 40 Vpp (4e5 counts/V) a 0.4 V/Pa sensor gives 160,000 counts/Pa and
+        #     its +/-18 V output clips near 45 Pa; the 2022 BCHH3 Chaparral clips on every launch.
+        # Any Chaparral data already converted with 0.05 V/Pa is 8x too HIGH in Pa; divide by 8.
+        SENSOR_V_PER_PA = ChaparralM25()   # 0.4 V/Pa
         # Centaur: counts/volt = 0.4e6 * 40 / inputVoltageRange
-        # p2p/range source: Excel column 'vpp' (already parsed to vpp above)
-        input_range = float(vpp) if vpp in (1, 40, 1.0, 40.0) else 40.0
+        # p2p/range source: Excel column 'vpp' (validated by centaur_input_range above)
+        input_range = vpp
         counts_per_volt = 0.4e6 * 40.0 / input_range
-        desired_counts_per_pa = SENSOR_V_PER_PA * counts_per_volt  # -> 20_000 (40 Vpp) or 800_000 (1 Vpp)
+        desired_counts_per_pa = SENSOR_V_PER_PA * counts_per_volt  # -> 160_000 (40 Vpp) or 6_400_000 (1 Vpp)
 
         # Normalize units, set instrument_sensitivity, and fix stage-gain product to match
         _set_overall_counts_per_pa(inv, desired_counts_per_pa, freq_hz=1.0, tweak_stage=True, verbose=verbose)

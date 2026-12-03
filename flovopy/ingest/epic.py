@@ -48,13 +48,16 @@ def discover_miniseed(raw_root, instrument='auto'):
 
 
 def stage_miniseed(raw_root, output_sds, *, instrument='auto', dry_run=True,
-                   strict=True, verbose=True, write_mode='merge'):
+                   strict=True, verbose=True, write_mode='merge', seed_band_codes=None):
     """Stage Centaur/Pegasus/Q330 MiniSEED in chronological UTC-day batches.
 
     Reuses :func:`flovopy.ingest.miniseed.stage_miniseed_tree` rather than
     calling ``EnhancedSDSClient.write_stream`` for each input file.
 
-    * Source MiniSEED headers supply NSLC identifiers; no remapping occurs.
+    * Source MiniSEED headers supply NSLC identifiers. The only remapping is the
+      Centaur band code: with ``instrument='centaur'`` (and ``seed_band_codes``
+      not False) D?? broadband channels become C?? (250-999 sps) or H?? (80-249
+      sps), see :mod:`flovopy.ingest.seedcodes`.
     * A SQLite index groups files by actual trace timestamps, including files
       crossing midnight. Each day is read, sorted and merged in memory.
     * Existing staging data are refused: use a fresh staging directory per
@@ -81,9 +84,13 @@ def stage_miniseed(raw_root, output_sds, *, instrument='auto', dry_run=True,
     # Include Q330 .sdr files; ObsPy must be able to decode them as MiniSEED.
     patterns = ('*.mseed', '*.miniseed', '*.ms', '*.sdr', '*.MSEED',
                 '*.MINISEED', '*.MS', '*.SDR')
+    hook = None
+    if instrument == 'centaur' and seed_band_codes is not False:
+        from .seedcodes import rename_stream
+        hook = rename_stream
     report = stage_miniseed_tree(
         raw, output, patterns=patterns, dry_run=dry_run,
-        strict=strict, verbose=verbose, write_mode=write_mode,
+        strict=strict, verbose=verbose, write_mode=write_mode, trace_hook=hook,
     )
     counts = report.get('counts', {})
     return {
