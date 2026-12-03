@@ -52,6 +52,18 @@ The report holds `method`, `source_sha256`, `source_bytes`, `valid_prefix_bytes`
 
 Agreement between overlapping copies supports the structural recovery; it does not validate acquisition clocks or signal quality.
 
+## MUX reader (Python DEMUX): `flovopy.legacy.suds.mux`
+
+`read_mux(path, mode='strict'|'prefix'|'resync', guard_block=True)` reads a multiplexed PC-SUDS file (`.WVI`, or the gzip-compressed `.WVZ`) directly and returns `(Stream, report)`; no Win-SUDS executable is needed.
+
+Layout: STATIONCOMP structures (id 5, 76 bytes) list the channels in order (network bytes 0-3, station 4-8, component 9). Each MUXDATA structure (id 6) has a 32-byte header (`netname[4]`, `begintime` f8, `loctime` i2, `numchans` i2, `dig_rate` f4, `typedata` c, `descript` c, `spareg` i2, `numsamps` i4, `blocksize` i4) followed by `blocksize` samples of channel 0, then channel 1, and so on (channel-major within each block).
+
+- Intact files: the result equals DEMUX.EXE's DMX read with `read_dmx()` (ids, start times, rates, dtypes, samples). Validated on the INETER/Telica 1999-2000 archive (`/mnt/10TB_A/NICARAGUA/mel/raw`).
+- Damaged files: DEMUX.EXE writes a header-only DMX when any structure is damaged. `read_mux` validates every tag and MUXDATA header; `prefix` keeps blocks before the first defect, `resync` continues at the next valid MUXDATA block (begintime within 2 days of the first block and followed by a valid tag). The block just before each defect is dropped by default (`guard_block`), because inserted bytes inside its samples are what usually break the next tag.
+- Every block is placed by its own `begintime`; non-contiguous blocks start a new trace, so a dropped block leaves a gap instead of being closed up.
+- Truncated `.WVZ` gzip streams yield their readable prefix and are reported as a defect.
+- Unlike DEMUX.EXE, no TIMECORRECTION structures are applied.
+
 ## IRIG time codes: `flovopy.legacy.suds.irig`
 
 Reads the recorded IRIG channel(s) of a SUDS stream in pure Python (no Win-SUDS `IRIG.EXE`) and measures how far each digitizer's header clock is from the time code. Nothing changes unless `apply_irig_corrections` is called.
