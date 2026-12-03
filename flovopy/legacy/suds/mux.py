@@ -32,6 +32,21 @@ block. Each block is placed by its own begintime, so a missing block is a gap
 
 With ``guard_block=True`` (default) the block immediately preceding each
 defect is discarded, because the damage may have begun inside its samples.
+
+``infer_timing=True`` (off by default) also recovers blocks whose header
+start was overwritten (a damage pattern in the INETER 1999-2000 archive:
+from the sync byte alone up to the first 22 bytes - tag, network name and
+the low 6 bytes of begintime). Such a block is accepted only if it starts
+exactly where the previous accepted block ends, its last 20 header bytes
+(loctime, numchans, dig_rate, typedata, descript, spareg, numsamps,
+blocksize) equal those of the previous block, and a valid structure, a
+similarly damaged block or end of file follows it. If its stored begintime
+is still within half a sample of the previous block's end, it is used (tag
+repair only). Otherwise the begintime is *inferred* as the previous block's
+end time: such blocks become separate traces with
+``stats.mux.timing_inferred = True``, listed in ``report['inferred_blocks']``;
+their timing rests on the digitizer writing contiguous blocks (true for
+every intact file in the archive).
 Gzip-compressed input (``.WVZ``) is decompressed transparently; a truncated
 gzip stream yields its readable prefix and is reported as a defect.
 No sample repair, clock correction or id mapping is applied.
@@ -55,6 +70,7 @@ MODES = ('strict', 'prefix', 'resync')
 TAG = struct.Struct('<cchii')
 MUXHDR = struct.Struct('<4sdhhfcchii')        # 32 bytes
 STATIONCOMP_ID, MUXDATA_ID = 5, 6
+OVERWRITE_BYTES = 22                          # tag (12) + netname (4) + begintime[0:6]
 RESYNC_WINDOW_S = 2 * 86400
 _TIME_TOL_SAMPLES = 0.5
 
@@ -125,16 +141,58 @@ def _check_mux(blob, pos, length, payload, nchan, t_ref):
     return {'offset': pos, 'network': net.decode('latin-1').strip('\x00 '), 'begintime': bt,
             'numchans': nch, 'rate': float(rate), 'typedata': typ,
             'descript': desc.decode('latin-1'), 'blocksize': bsize,
-            'data_offset': pos + TAG.size + length}, None
+            'data_offset': pos + TAG.size + length, 'payload': payload,
+            'timing_inferred': False, 'header_repaired': False}, None
 
 
-def scan_mux(blob, *, resync=False):
+def _samples_ok(blob, hdr, sample_range):
+    if sample_range is None:
+        return True
+    a = np.frombuffer(blob, dtype=types[hdr['typedata']], count=hdr['numchans'] * hdr['blocksize'],
+                      offset=hdr['data_offset'])
+    return bool(a.min() >= sample_range[0] and a.max() <= sample_range[1])
+
+
+def _infer_block(blob, pos, prev, machine):
+    """Try to accept a block at pos whose header start is damaged.
+
+    ``prev`` is the previous accepted block header dict. The block must start
+    exactly where ``prev`` ends, its header tail (loctime .. blocksize, the
+    last 20 header bytes) must equal ``prev``'s, and a valid structure, a
+    block with the same header tail, or end of file must follow it. If the
+    stored begintime is within half a sample of ``prev``'s end time it is
+    kept (only the tag was damaged: ``timing_inferred`` False); otherwise
+    begintime is inferred as ``prev``'s end time. Returns a header dict or None.
+    """
+    size = TAG.size + MUXHDR.size + prev['payload']
+    end = pos + size
+    if pos != prev['offset'] + size or end > len(blob):
+        return None
+    tail = slice(TAG.size + 12, TAG.size + MUXHDR.size)         # loctime .. blocksize
+    ptail = blob[prev['offset']:prev['offset'] + size][tail]
+    if blob[pos:end][tail] != ptail:
+        return None
+    if end != len(blob) and _check_tag(blob, end, machine)[1] is not None \
+            and blob[end:end + TAG.size + MUXHDR.size][tail] != ptail:
+        return None
+    expect = prev['begintime'] + prev['blocksize'] / prev['rate']
+    stored = struct.unpack_from('<d', blob, pos + TAG.size + 4)[0]
+    inferred = not (np.isfinite(stored) and abs(stored - expect) <= _TIME_TOL_SAMPLES / prev['rate'])
+    hdr = dict(prev)
+    hdr.update(offset=pos, begintime=expect if inferred else stored,
+               data_offset=pos + TAG.size + MUXHDR.size, timing_inferred=inferred,
+               header_repaired=True)
+    return hdr
+
+
+def scan_mux(blob, *, resync=False, infer_timing=False, sample_range=None):
     """Walk a multiplexed SUDS byte string.
 
     Returns (channels, blocks, defects, header_structs): channels are
     (network, station, component) from STATIONCOMP structures in order,
     blocks are validated MUXDATA header dicts (with ``segment`` = number of
-    defects before it), defects are dicts (start, end, reason).
+    defects before it, and ``timing_inferred`` True for blocks accepted by
+    ``infer_timing``), defects are dicts (start, end, reason).
     """
     n = len(blob)
     machine = blob[1:2] if n >= 2 and blob[:1] == b'S' else None
@@ -145,6 +203,16 @@ def scan_mux(blob, *, resync=False):
         hdr = None
         if not reason and tag[2] == MUXDATA_ID:
             hdr, reason = _check_mux(blob, pos, tag[3], tag[4], len(channels) or None, t_ref)
+            if not reason and not _samples_ok(blob, hdr, sample_range):
+                hdr, reason = None, 'invalid_muxdata: samples out of range'
+        if reason and infer_timing and blocks:
+            inf = _infer_block(blob, pos, blocks[-1], machine)
+            if inf is not None and _samples_ok(blob, inf, sample_range):
+                inf['segment'] = len(defects)
+                inf['damage_reason'] = reason
+                blocks.append(inf)
+                pos = inf['data_offset'] + inf['payload']
+                continue
         if reason:
             start = pos
             q = -1
@@ -158,7 +226,7 @@ def scan_mux(blob, *, resync=False):
                     if not r2 and t2[2] == MUXDATA_ID:
                         h2, r3 = _check_mux(blob, q, t2[3], t2[4], len(channels) or None, t_ref)
                         nxt = q + TAG.size + t2[3] + t2[4]
-                        if not r3 and (nxt == n or _check_tag(blob, nxt, machine)[1] is None):
+                        if not r3 and _samples_ok(blob, h2, sample_range) and (nxt == n or _check_tag(blob, nxt, machine)[1] is None):
                             break
                     q += 1
             defects.append({'start': start, 'end': n if q < 0 else q, 'reason': reason})
@@ -197,6 +265,7 @@ def _assemble(blob, channels, blocks):
         p = cur[-1]
         expect = p['begintime'] + p['blocksize'] / p['rate']
         if (b['rate'] == p['rate'] and b['typedata'] == p['typedata'] and b['numchans'] == p['numchans']
+                and b['timing_inferred'] == p['timing_inferred']
                 and abs(b['begintime'] - expect) <= _TIME_TOL_SAMPLES / p['rate']):
             cur.append(b)
         else:
@@ -220,12 +289,13 @@ def _assemble(blob, channels, blocks):
             tr.stats.starttime = UTCDateTime(run[0]['begintime'])
             tr.stats.mux = AttribDict({'blocks': len(run), 'first_block_offset': run[0]['offset'],
                                        'blocksize': run[0]['blocksize'],
-                                       'typedata': run[0]['typedata'], 'channel_index': k})
+                                       'typedata': run[0]['typedata'], 'channel_index': k,
+                                       'timing_inferred': run[0]['timing_inferred']})
             stream.append(tr)
     return stream, len(runs)
 
 
-def read_mux(path, *, mode='strict', guard_block=True):
+def read_mux(path, *, mode='strict', guard_block=True, infer_timing=False, sample_range=None):
     """Read a multiplexed PC-SUDS file (WVI, or gzip-compressed WVZ).
 
     Returns (Stream, report). For an undamaged file the Stream equals
@@ -233,12 +303,21 @@ def read_mux(path, *, mode='strict', guard_block=True):
     ``'resync'`` every intact MUXDATA block is kept (minus the guard block
     before each defect) and traces are split wherever block start times are
     not contiguous; ``report`` lists defects, skipped bytes and dropped blocks.
+    ``infer_timing=True`` additionally recovers blocks with an overwritten
+    header start (see module docstring); those traces carry
+    ``stats.mux.timing_inferred = True`` and ``report['inferred_blocks']``
+    lists them. Works in every mode; in ``strict`` mode a file whose only
+    damage is such headers is not an error.
+    ``sample_range=(lo, hi)`` treats a block with any sample outside the range
+    as damaged (e.g. ``(0, 4095)`` for 12-bit offset-binary data); damaged
+    headers are often followed by garbage samples.
     """
     if mode not in MODES:
         raise ValueError('mode must be one of %s' % (MODES,))
     path = Path(path)
     blob, gz_note = _read_bytes(path)
-    channels, blocks, defects, _ = scan_mux(blob, resync=(mode == 'resync'))
+    channels, blocks, defects, _ = scan_mux(blob, resync=(mode == 'resync'), infer_timing=infer_timing,
+                                         sample_range=sample_range)
     if gz_note:
         defects.append({'start': len(blob), 'end': len(blob), 'reason': gz_note})
     raw = path.read_bytes()
@@ -249,7 +328,14 @@ def read_mux(path, *, mode='strict', guard_block=True):
               'stop_reason': defects[0]['reason'] if defects else 'end_of_file',
               'partial': bool(defects), 'defects': defects,
               'skipped_bytes': sum(d['end'] - d['start'] for d in defects),
-              'blocks_found': len(blocks), 'guard_blocks_dropped': 0}
+              'blocks_found': len(blocks), 'guard_blocks_dropped': 0,
+              'infer_timing': infer_timing, 'sample_range': sample_range,
+              'repaired_blocks': [{'offset': b['offset'], 'begintime': UTCDateTime(b['begintime']).isoformat(),
+                                   'timing_inferred': b['timing_inferred'],
+                                   'damage_reason': b['damage_reason']}
+                                  for b in blocks if b['header_repaired']]}
+    report['inferred_blocks'] = [b for b in report['repaired_blocks'] if b['timing_inferred']]
+    report['timing_inferred'] = bool(report['inferred_blocks'])
     if defects and mode == 'strict':
         raise MUXDefectError('%s: %s at byte %d of %d' % (path.name, report['stop_reason'],
                                                           report['valid_prefix_bytes'], len(blob)), report)
@@ -268,7 +354,9 @@ def read_mux(path, *, mode='strict', guard_block=True):
     report['blocks_used'] = len(blocks)
     stream, nruns = _assemble(blob, channels, blocks)
     report['contiguous_runs'] = nruns
-    if defects:
+    report['inferred_blocks_used'] = sum(b['timing_inferred'] for b in blocks)
+    report['repaired_blocks_used'] = sum(b['header_repaired'] for b in blocks)
+    if defects or report['repaired_blocks']:
         for tr in stream:
             tr.stats.mux_recovery = AttribDict({k: v for k, v in report.items() if k != 'channels'})
     return stream, report

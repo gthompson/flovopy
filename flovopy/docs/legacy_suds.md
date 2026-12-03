@@ -54,7 +54,7 @@ Agreement between overlapping copies supports the structural recovery; it does n
 
 ## MUX reader (Python DEMUX): `flovopy.legacy.suds.mux`
 
-`read_mux(path, mode='strict'|'prefix'|'resync', guard_block=True)` reads a multiplexed PC-SUDS file (`.WVI`, or the gzip-compressed `.WVZ`) directly and returns `(Stream, report)`; no Win-SUDS executable is needed.
+`read_mux(path, mode='strict'|'prefix'|'resync', guard_block=True, infer_timing=False, sample_range=None)` reads a multiplexed PC-SUDS file (`.WVI`, or the gzip-compressed `.WVZ`) directly and returns `(Stream, report)`; no Win-SUDS executable is needed.
 
 Layout: STATIONCOMP structures (id 5, 76 bytes) list the channels in order (network bytes 0-3, station 4-8, component 9). Each MUXDATA structure (id 6) has a 32-byte header (`netname[4]`, `begintime` f8, `loctime` i2, `numchans` i2, `dig_rate` f4, `typedata` c, `descript` c, `spareg` i2, `numsamps` i4, `blocksize` i4) followed by `blocksize` samples of channel 0, then channel 1, and so on (channel-major within each block).
 
@@ -63,6 +63,8 @@ Layout: STATIONCOMP structures (id 5, 76 bytes) list the channels in order (netw
 - Every block is placed by its own `begintime`; non-contiguous blocks start a new trace, so a dropped block leaves a gap instead of being closed up.
 - Truncated `.WVZ` gzip streams yield their readable prefix and are reported as a defect.
 - Unlike DEMUX.EXE, no TIMECORRECTION structures are applied.
+- `infer_timing=True` (opt-in) recovers blocks whose header start was overwritten (from the sync byte up to the first 22 bytes, i.e. tag, network and low begintime bytes). A block is accepted only at exactly the expected file position, with its last 20 header bytes (loctime .. blocksize) identical to the previous block's, and followed by a valid structure, another such block or end of file. Its begintime is the previous block's end time, unless the stored begintime is still within half a sample of it. Inferred blocks become separate traces with `stats.mux.timing_inferred = True` and are listed in `report['inferred_blocks']`. In the INETER archive it accepts 115 blocks in 6 events (their stored begintimes are garbage), but every one of those blocks also holds out-of-range samples, so none survives `sample_range=(0, 4095)`: there, the header damage came with data damage.
+- `sample_range=(lo, hi)` (opt-in) rejects a block with any sample outside the range, e.g. `(0, 4095)` for 12-bit offset-binary data. In the INETER archive it removed garbage blocks with valid headers from 5 damaged events.
 
 ## IRIG time codes: `flovopy.legacy.suds.irig`
 
