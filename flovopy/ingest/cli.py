@@ -55,6 +55,12 @@ def main(argv=None):
     es.add_argument("instrument", choices=["centaur", "pegasus", "q330"])
     es.add_argument("raw_root"); es.add_argument("output_sds")
     es.add_argument("--execute", action="store_true"); es.add_argument("--allow-errors", action="store_true")
+    rs = sp.add_parser("rt130-soh", help="Convert RT130 stream-0 SOH files to logs, CSV and SDS (no rt2ms)")
+    rs.add_argument("output_dir"); rs.add_argument("raw_root", nargs="+")
+    rs.add_argument("--mseed", action="store_true", help="also write SOH channels to output_dir/sds")
+    rs.add_argument("--net", default="1R"); rs.add_argument("--loc", default="")
+    rs.add_argument("--units", help="comma-separated DAS ids (default all)")
+    rs.add_argument("--stamap", help="CSV das,station naming SDS stations (default DAS id)")
     args = p.parse_args(argv)
     if args.cmd in {"new-run", "ingest", "centaur", "merge-sds", "siliconaudio", "gem", "rollback", "status"} and not args.config:
         p.error("--config PROJECT.yaml is required for project-oriented commands")
@@ -82,6 +88,13 @@ def main(argv=None):
         result = convert_siliconaudio(args.input_dir, args.output_sds, year=args.year,
                                       pattern=args.pattern, dry_run=args.dry_run,
                                       strict=not args.allow_partial_days)
+    elif args.cmd == "rt130-soh":
+        import csv
+        from .rt130 import convert_soh
+        stamap = {r[0].strip(): r[1].strip() for r in csv.reader(open(args.stamap)) if len(r) >= 2} if args.stamap else None
+        result = convert_soh(args.raw_root, args.output_dir, mseed=args.mseed, network=args.net,
+                             location=args.loc, units=set(args.units.split(",")) if args.units else None,
+                             stamap=stamap)
     elif args.cmd == "new-run": result = str(new_service_run(args.config, args.start_date, args.end_date))
     elif args.cmd == "ingest": result = ingest_run(args.config, args.run_id, args.instrument, dry_run=args.dry_run, centaur_mode=args.centaur_mode, progress_every=args.progress_every)
     elif args.cmd == "centaur": result = ingest_centaur(args.config, args.run_id, mode=args.mode, dry_run=args.dry_run, source=args.source, progress_every=args.progress_every)
