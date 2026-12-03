@@ -142,9 +142,14 @@ def test_stage_miniseed_tree_reports_conflicts(tmp_path):
     bad = base[3000:5000].copy()
     bad[100:200] += 7
     _tr(bad, T0 + 30).write(str(src / "c.mseed"), format="MSEED")          # conflicting overlap
-    rep = stage_miniseed_tree(src, tmp_path / "sds", verbose=False)
+    rep = stage_miniseed_tree(src, tmp_path / "sds", verbose=False,
+                              conflicts_dir=tmp_path / "conf")
     # the whole 2000-sample overlap of c is reported, not just the 100 differing samples
     assert rep['counts'].get('conflict_samples', 0) == 2000
     assert len(rep['conflicts']) == 1
+    saved = rep['conflicts'][0]['saved']
+    assert len(saved) >= 1                                   # losing piece kept
+    kept = read(saved[0])[0]
+    assert kept.data.dtype == np.int32
     st = read(str(EnhancedSDSClient(tmp_path / "sds").build_sds_filename("NU", "MASN", "", "HHZ", T0)))
     assert len(st) == 1 and st[0].stats.npts == 6000 and st[0].data.dtype == np.int32

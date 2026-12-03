@@ -50,8 +50,40 @@ def _scan(source, db, patterns, *, strict, errors, counts):
     db.commit()
 
 
+def _save_losing_pieces(pieces, merged, conflicts_dir):
+    """Save every source piece of merged.id whose samples differ from merged."""
+    out = []
+    sr = merged.stats.sampling_rate
+    mdata = np.ma.asarray(merged.data)
+    for pc in pieces.select(id=merged.id):
+        if pc.stats.sampling_rate != sr:
+            continue
+        i0 = int(round((pc.stats.starttime - merged.stats.starttime) * sr))
+        a, b = max(i0, 0), min(i0 + pc.stats.npts, len(mdata))
+        if b <= a:
+            continue
+        seg = mdata[a:b]
+        x = np.asarray(pc.data[a - i0:b - i0])
+        differs = np.ma.getmaskarray(seg) | (np.ma.getdata(seg) != x)
+        if not differs.any():
+            continue
+        net, sta = pc.stats.network, pc.stats.station
+        d = Path(conflicts_dir) / net / sta
+        d.mkdir(parents=True, exist_ok=True)
+        src = Path(getattr(pc.stats, 'flovopy_source', 'unknown')).name
+        stem = src[:-len('.mseed')] if src.endswith('.mseed') else src
+        f = d / f"{pc.id}.{pc.stats.starttime.strftime('%Y%m%dT%H%M%S.%f')}.{stem}.mseed"
+        tr = pc.copy()
+        tr.stats.pop('flovopy_source', None)
+        tr.write(str(f), format='MSEED',
+                 encoding='STEIM2' if np.issubdtype(tr.data.dtype, np.integer) else None)
+        out.append(str(f))
+    return out
+
+
 def stage_miniseed_tree(input_root, staging_sds, *, patterns=('*.mseed', '*.miniseed', '*.ms'),
-                        dry_run=False, strict=True, verbose=True, write_mode='merge'):
+                        dry_run=False, strict=True, verbose=True, write_mode='merge',
+                        conflicts_dir=None):
     """Index by actual UTC trace time, read and merge one day at a time.
 
     Existing staging files are updated by EnhancedSDSClient (lossless by
@@ -60,6 +92,10 @@ def stage_miniseed_tree(input_root, staging_sds, *, patterns=('*.mseed', '*.mini
     samples differ keep the later-starting segment and are listed under
     'conflicts' in the report (``conflict_samples`` counts every sample in such
     an overlap, not only the samples that differ). Source files are never modified.
+    If ``conflicts_dir`` is given, every source segment that lost such an
+    overlap (any of its samples differ from what was written) is saved there,
+    unmodified, as ``NET/STA/<id>.<start>.<source-file>.mseed`` so no recorded
+    sample is discarded; the paths are listed under each conflict's 'saved'.
     In strict mode scan/read errors abort before a final merge.
     For non-strict mode, affected days may be incomplete: review errors.
     """
@@ -98,6 +134,7 @@ def stage_miniseed_tree(input_root, staging_sds, *, patterns=('*.mseed', '*.mini
                             piece = tr.slice(starttime=start, endtime=end - tr.stats.delta,
                                              nearest_sample=False)
                             if piece.stats.npts and piece.stats.starttime < end and piece.stats.endtime >= start:
+                                piece.stats.flovopy_source = filename
                                 stream += piece
                     except Exception as exc:
                         failed = True
@@ -117,6 +154,7 @@ def stage_miniseed_tree(input_root, staging_sds, *, patterns=('*.mseed', '*.mini
                 # with method=1 (the later-starting segment wins) and report
                 # every conflicting overlap: samples present after method=1 but
                 # masked after method=0.
+                pieces = stream.copy()
                 try:
                     m0 = stream.copy()
                     m0.merge(method=0, fill_value=None)
@@ -130,8 +168,11 @@ def stage_miniseed_tree(input_root, staging_sds, *, patterns=('*.mseed', '*.mini
                         lost = n1 - present0.pop(tr.id, 0)
                         if lost > 0:
                             counts['conflict_samples'] += lost
+                            saved = (_save_losing_pieces(pieces, tr, conflicts_dir)
+                                     if conflicts_dir and not dry_run else [])
+                            counts['conflict_pieces_saved'] += len(saved)
                             conflicts.append({'day': day, 'id': tr.id, 'samples': lost,
-                                              'sources': paths})
+                                              'sources': paths, 'saved': saved})
                 except Exception as exc:
                     counts['merge_errors'] += 1
                     errors.append(f'{day}: {exc}')
@@ -152,7 +193,7 @@ def stage_miniseed_tree(input_root, staging_sds, *, patterns=('*.mseed', '*.mini
 
 def ingest_miniseed_tree(input_root, target_sds, *, staging_sds, merge_mode='fast',
                          dry_run=False, strict=True, patterns=('*.mseed','*.miniseed','*.ms'),
-                         progress_every=50, verbose=True):
+                         progress_every=50, verbose=True, conflicts_dir=None):
     """Stage daily SDS first, then use FLOVOpy's transactional SDS merger.
 
     The staging path must be persistent and separate from input and target.
@@ -167,7 +208,8 @@ def ingest_miniseed_tree(input_root, target_sds, *, staging_sds, merge_mode='fas
     if any(a in b.parents for a in (source, stage, target) for b in (source, stage, target) if a != b):
         raise ValueError('Input, staging and master must not be nested')
     report = stage_miniseed_tree(source, stage, patterns=patterns, dry_run=dry_run,
-                                 strict=strict, verbose=verbose)
+                                 strict=strict, verbose=verbose,
+                                 conflicts_dir=conflicts_dir)
     if dry_run:
         report['merge'] = 'skipped (dry run)'
         return report
@@ -190,12 +232,15 @@ def main(argv=None):
     parser.add_argument('--mode', choices=('fast','slow'), default='fast')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--allow-errors', action='store_true')
+    parser.add_argument('--conflicts-dir', default=None,
+                        help='save source segments that lost a conflicting overlap here')
     args = parser.parse_args(argv)
     result = ingest_miniseed_tree(args.input_dir, args.target_sds,
                                   staging_sds=args.staging_sds,
                                   patterns=tuple(args.patterns) if args.patterns else ('*.mseed','*.miniseed','*.ms'),
                                   merge_mode=args.mode, dry_run=args.dry_run,
-                                  strict=not args.allow_errors)
+                                  strict=not args.allow_errors,
+                                  conflicts_dir=args.conflicts_dir)
     print(json.dumps(result, indent=2, default=str))
 
 
