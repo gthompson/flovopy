@@ -55,6 +55,7 @@ def convert_dmx_to_seisan(
     max_files: int | None = None,
     remove_irig: bool = True,
     recover_partial: bool = False,
+    recovery_mode: str = "prefix",
     event_id_func=None,
     id_fixer=None,
     time_correction=None,
@@ -118,6 +119,10 @@ def convert_dmx_to_seisan(
     only when saved IDs and sample rates match the proposed conversion.
     CSV/LaTeX exports are optional; empty tables retain their column names.
     Per-file exceptions are collected unless continue_on_error=False.
+
+    Files with structural defects are failures unless recover_partial=True;
+    recovery_mode ("prefix" or "resync") is passed to read_dmx_file, and the
+    index then gains partial_recovery and recovery_details columns.
     """
     # Local imports avoid loading SEISAN helpers during ordinary VDAP imports.
     from flovopy.core.trace_utils import remove_empty_traces
@@ -178,7 +183,8 @@ def convert_dmx_to_seisan(
             if verbose:
                 print(f"[{i}/{len(files)}] {event_id}: {dmx}")
             stage = "read"
-            st = read_dmx_file(dmx, defaultnet=network, verbose=verbose, recover_partial=recover_partial)
+            st = read_dmx_file(dmx, defaultnet=network, verbose=verbose, recover_partial=recover_partial,
+                               recovery_mode=recovery_mode)
             if not st:
                 raise ValueError("DMX reader returned an empty stream")
             if any(hasattr(t.stats,"dmx_recovery") for t in st):
@@ -652,6 +658,7 @@ def read_dmx_file(
     *,
     recover_partial: bool = True,
     recovery_ascii: str | Path | None = None,
+    recovery_mode: str = "prefix",
 ) -> Stream:
     """
     Read a legacy VDAP DMX waveform file.
@@ -659,7 +666,14 @@ def read_dmx_file(
     If fix=True, fill missing network codes with defaultnet and convert
     samples to float before subtracting the legacy 2048-count offset.
 
-    A failed regular read optionally falls back to a validated prefix. Partial
+    The file is read with flovopy.legacy.dmx.read_dmx, which validates every
+    SUDS structure (ObsPy's DMX reader loops without bound on a corrupt
+    structure tag). A clean file gives the same Stream as ObsPy. A file with a
+    structural defect is recovered when recover_partial=True: recovery_mode
+    "prefix" keeps validated traces before the first defect; "resync" also
+    skips each damaged byte range and continues at the next valid structure.
+    Either way the last trace before each defect is excluded unless
+    recovery_ascii (SUD2ASC text, prefix mode only) confirms it. Partial
     results emit a RuntimeWarning and carry stats.dmx_recovery provenance.
     recover_partial=False retains strict historical failure behavior. The
     converter requires explicit recover_partial=True to publish partial data.
@@ -673,24 +687,34 @@ def read_dmx_file(
     if verbose:
         print(f"Reading {dmx_file}")
 
+    from flovopy.legacy.dmx import DMXDefectError, read_dmx
+
+    if recovery_mode not in ("prefix", "resync"):
+        raise ValueError("recovery_mode must be 'prefix' or 'resync'")
     try:
-        st = read(str(dmx_file))
-    except Exception as exc:
+        st, _ = read_dmx(dmx_file, mode="strict")
+    except DMXDefectError as exc:
         if not recover_partial:
             print(f"Failed to read DMX file: {dmx_file} | {exc}")
             return Stream()
-        from flovopy.core.dmx_recovery import recover_dmx_prefix
         import warnings
         try:
-            st,report=recover_dmx_prefix(dmx_file,ascii_file=recovery_ascii)
+            st, report = read_dmx(dmx_file, mode=recovery_mode, ascii_file=recovery_ascii)
             if not st:
-                print(f"No validated DMX prefix: {dmx_file} | {exc}")
+                print(f"No validated DMX traces: {dmx_file} | {exc}")
                 return Stream()
-            for tr in st:tr.stats.dmx_recovery['original_error']=repr(exc)
-            warnings.warn(f"Partial DMX recovery: {dmx_file.name}: {len(st)} trace(s); remainder excluded",RuntimeWarning,stacklevel=2)
+            for tr in st:
+                tr.stats.dmx_recovery["original_error"] = repr(exc)
+            skipped = "remainder excluded" if recovery_mode == "prefix" else \
+                f"{len(report['defects'])} damaged byte range(s) skipped"
+            warnings.warn(f"Partial DMX recovery: {dmx_file.name}: {len(st)} trace(s); {skipped}",
+                          RuntimeWarning, stacklevel=2)
         except Exception as recovery_error:
             print(f"Failed to recover DMX file: {dmx_file} | {recovery_error}")
             return Stream()
+    except Exception as exc:
+        print(f"Failed to read DMX file: {dmx_file} | {exc}")
+        return Stream()
 
     for tr in st:
         tr.stats.vdap_original_id = tr.id

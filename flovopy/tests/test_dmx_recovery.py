@@ -4,7 +4,7 @@ import numpy as np
 from obspy import UTCDateTime
 from obspy.io.dmx.core import descript_trace_dtypes
 from flovopy.core.vdap import read_dmx_file,convert_dmx_to_seisan
-from flovopy.core.dmx_recovery import inspect_prefix
+from flovopy.legacy.dmx import inspect_prefix
 
 def record(station='AAAZ'):
     desc=np.zeros(1,dtype=descript_trace_dtypes)
