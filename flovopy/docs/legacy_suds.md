@@ -4,6 +4,7 @@
 |---|---|
 | `flovopy.legacy.suds.dmx` | validated DMX reader: `read_dmx`, `scan_dmx`, `DMXDefectError`; former `recover_dmx_prefix`, `inspect_prefix`, `compare_ascii` |
 | `flovopy.legacy.suds.vdap` | VDAP DMX workflows: `read_dmx_file`, `convert_dmx_to_seisan`, `fix_legacy_vdap_id`, `snap_sampling_rate(s)`, `fix_sampling_rate`, `remove_IRIG_channel`, `discover_dmx_files`, `extract_event_id`, `detect_pretrigger_window` |
+| `flovopy.legacy.suds.irig` | IRIG time-code decoding and per-digitizer clock corrections: `check_irig`, `apply_irig_corrections`, `decode_irig_frames`, `minute_tick_offsets`, `irig_groups` |
 | `flovopy.legacy.suds.winsuds` | wrappers for the external Win-SUDS utilities (see `winsuds.md`) |
 
 All public names are importable from `flovopy.legacy.suds`. HYPO71, STATION0.HYP and VDAP phase-card readers are in `flovopy.legacy.hypo71` (`legacy_hypo71.md`).
@@ -50,3 +51,35 @@ The report holds `method`, `source_sha256`, `source_bytes`, `valid_prefix_bytes`
 - 346 files with corrupt structure tags (ObsPy loops on these): `prefix` keeps 10,185 traces / 51.9 M samples, `resync` 12,124 traces / 67.8 M samples (both with the guard). Where a resynced trace overlaps the same station's trace from before the defect (within-file duplicates recorded by two digitizers), 1,293 of 1,315 overlaps are sample-identical, 14 match at a 1–2 sample offset and 8 match with E/N labels swapped in the source. All 184 checkable guard traces were intact on this dataset.
 
 Agreement between overlapping copies supports the structural recovery; it does not validate acquisition clocks or signal quality.
+
+## IRIG time codes: `flovopy.legacy.suds.irig`
+
+Reads the recorded IRIG channel(s) of a SUDS stream in pure Python (no Win-SUDS `IRIG.EXE`) and measures how far each digitizer's header clock is from the time code. Nothing changes unless `apply_irig_corrections` is called.
+
+```python
+from flovopy.legacy.suds import read_dmx, check_irig, apply_irig_corrections
+st, _ = read_dmx('07100236.RHB', mode='resync')      # keep the original trace order
+results = check_irig(st)                              # one dict per IRIG trace (digitizer)
+fixed, log = apply_irig_corrections(st, results)      # shifts start times of 'offset' groups only
+```
+
+**Formats**
+- *Full time code* (IRIG-E-like): 10 pulses/s; 20/50/80 ms pulses = 0/1/marker; IRIG-B field layout (seconds, minutes, hours, day of year); 10-s frames. Gives the absolute `header - IRIG` offset. The year comes from the trace start, with a year-boundary check.
+- *Minute ticks*: a pulse every 10 s and a 0.35–0.6 s pulse on the minute. Gives the error modulo 60 s only.
+
+**Groups.** Each IRIG trace times the traces after it in the file, up to the next IRIG trace (one digitizer). Traces before the first IRIG trace form no group; `apply_irig_corrections(leading='uniform')` gives them the common correction when all groups agree.
+
+**Status of each group** (`check_irig(tol=0.05, min_frames=3, max_spread=0.1, max_offset=86400)`):
+
+| status | rule | `correction_s` | `candidate_correction_s` |
+|---|---|---|---|
+| `ok` | full code, \|offset\| ≤ tol | 0 | |
+| `offset` | full code, ≥ min_frames frames within max_spread | −offset | |
+| `whole_hours` | full code, offset within 1 s of a nonzero multiple of 3600 s | None | −offset |
+| `unreliable` | full code otherwise, or \|offset\| > max_offset | None | |
+| `mod60` | minute ticks only | None | −offset (right only if the true error was < 30 s) |
+| `none` | no decodable IRIG | None | |
+
+`whole_hours` is a time-zone error, but the IRIG alone cannot say whether the header or the time-code generator was on local time. Apply the candidate (`use_candidates=('whole_hours',)`) only with independent evidence. `correction_s` is the number of seconds to add to start times; samples are never changed.
+
+**Validation.** Checked on 189,736 Nevado del Ruiz (OVSM, 2000–2015) and Galeras (OVSP, 2005) files, through the earlier stand-alone version of this code. On a 1,500-file sample this module reproduces that run on 2,502 of 2,507 IRIG traces. The other 5 are misread day-of-year codes; both versions class them unreliable.
