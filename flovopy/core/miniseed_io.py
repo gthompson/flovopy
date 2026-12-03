@@ -184,6 +184,7 @@ def smart_merge(
     force_close_sampling_rates_on_merge_failure: bool = True,
     sampling_rate_tolerance_hz: float = 0.1,
     return_stream_only: bool = True,
+    fill_value: float | None = np.nan,
     verbose: bool = False,
 ) -> dict | Stream:
     """
@@ -226,6 +227,11 @@ def smart_merge(
         for the fallback rate-forcing logic to apply.
     return_stream_only
         If True, return only the merged stream. If False, return a report dict.
+    fill_value
+        Passed to ObsPy ``Stream.merge(method=1, fill_value=...)`` for the
+        "obspy" strategy. The default ``np.nan`` requires float data. Use
+        ``None`` to leave gaps masked, which also works for integer data
+        (dtype is preserved); split afterwards with ``split_at_gaps()``.
     verbose
         If True, print diagnostics.
 
@@ -314,7 +320,7 @@ def smart_merge(
     def _try_obspy_merge_with_optional_rate_fix(st: Stream, seed_id: str) -> Stream:
         tmp = st.copy()
         try:
-            tmp.merge(method=1, fill_value=np.nan)
+            tmp.merge(method=1, fill_value=fill_value)
             return tmp
         except Exception as e:
             log(f"ObsPy merge failed for {seed_id}: {e}")
@@ -342,7 +348,7 @@ def smart_merge(
         for tr in tmp:
             tr.stats.sampling_rate = mean_sr
 
-        tmp.merge(method=1, fill_value=np.nan)
+        tmp.merge(method=1, fill_value=fill_value)
         return tmp
 
     if len(stream_in) == 0:
@@ -411,15 +417,92 @@ def smart_merge(
     return _finalize(merged_out)
 
 
+_INT32_MIN = np.iinfo(np.int32).min
+_INT32_MAX = np.iinfo(np.int32).max
+
+
+def integerize_trace(tr: Trace) -> Trace:
+    """
+    Convert float trace data to int32 in place when every value is integral.
+
+    Data that arrived as integer counts but were promoted to float along the
+    way (e.g. by a NaN-filled merge) are restored to int32 so they can be
+    written losslessly with STEIM compression. Masks are preserved. Data with
+    any non-integral, non-finite or out-of-int32-range value are left alone.
+    Integer data of other widths (int16, int64) are cast to int32 when the
+    values fit.
+
+    Returns
+    -------
+    Trace
+        The same trace object.
+    """
+    data = tr.data
+    if data is None or len(data) == 0:
+        return tr
+    dtype = data.dtype
+    if dtype == np.int32:
+        return tr
+    valid = np.ma.compressed(data) if np.ma.isMaskedArray(data) else np.asarray(data)
+    if valid.size:
+        if np.issubdtype(dtype, np.floating):
+            if not np.all(np.isfinite(valid)) or not np.all(valid == np.round(valid)):
+                return tr
+        elif not np.issubdtype(dtype, np.integer):
+            return tr
+        if valid.min() < _INT32_MIN or valid.max() > _INT32_MAX:
+            return tr
+    if np.ma.isMaskedArray(data):
+        tr.data = np.ma.masked_array(
+            np.asarray(data.filled(0)).astype(np.int32),
+            mask=np.ma.getmaskarray(data),
+        )
+    else:
+        tr.data = np.asarray(data).astype(np.int32)
+    return tr
+
+
+def split_at_gaps(obj: Stream | Trace) -> Stream:
+    """
+    Split masked traces into contiguous unmasked traces (gaps are skipped,
+    never filled). Unmasked traces are returned unchanged. Data types are
+    preserved.
+    """
+    st = _as_stream(obj)
+    out = Stream()
+    for tr in st:
+        if np.ma.isMaskedArray(tr.data):
+            if not np.ma.is_masked(tr.data):
+                tr2 = tr.copy()
+                tr2.data = np.asarray(tr2.data.data)
+                out.append(tr2)
+            else:
+                out.extend(Stream([tr]).split())
+        else:
+            out.append(tr)
+    return out
+
+
+def _auto_encoding_for(tr: Trace) -> str:
+    """STEIM2 for integers, FLOAT32/FLOAT64 for floats."""
+    dt = tr.data.dtype
+    if np.issubdtype(dt, np.integer):
+        return "STEIM2"
+    if dt == np.float64:
+        return "FLOAT64"
+    return "FLOAT32"
+
+
 def write_mseed(
     tr: Stream | Trace,
     mseedfile: str,
     *,
-    fill_value: float = 0.0,
+    fill_value: float | None = 0.0,
     overwrite_ok: bool = True,
     pickle_fallback: bool = False,
     encoding: Optional[str] = None,
     reclen: Optional[int] = None,
+    integerize: bool = False,
     bypass_processing: bool = False,
     use_preprocess_pipeline: bool = False,
     verbose: bool = False,
@@ -447,6 +530,8 @@ def write_mseed(
         Output MiniSEED filename.
     fill_value
         Fill value used when replacing masked gaps before writing.
+        If None, masked traces are instead split at their gaps, so gaps are
+        skipped rather than filled and data types are preserved.
     overwrite_ok
         If True, overwrite the requested output path.
         If False, attempt indexed filenames like `.01`, `.02`, ...
@@ -454,9 +539,15 @@ def write_mseed(
         If True, write a `.pkl` fallback if MiniSEED writing fails.
     encoding
         MiniSEED encoding passed to ObsPy, e.g. "STEIM2", "FLOAT32".
-        If None, ObsPy chooses based on dtype.
+        If None, ObsPy chooses based on dtype (or an encoding carried over in
+        ``tr.stats.mseed``). If "auto", each trace is encoded by its own dtype:
+        STEIM2 for integers (falling back to INT32 for traces whose sample
+        differences do not fit STEIM2), FLOAT32/FLOAT64 for floats.
     reclen
         MiniSEED record length passed to ObsPy.
+    integerize
+        If True, float traces whose values are all integral (and fit int32)
+        are converted to int32 before writing. See ``integerize_trace()``.
     bypass_processing
         If True, bypass FLOVOpy pre-write processing and write raw ObsPy data.
     use_preprocess_pipeline
@@ -485,6 +576,11 @@ def write_mseed(
             fill_value=fill_value,
             **pipeline_kwargs,
         )
+    elif fill_value is None:
+        # Lossless path: skip gaps, keep dtypes.
+        if not isinstance(obj, (Stream, Trace)):
+            raise TypeError("Input must be an ObsPy Trace or Stream")
+        obj = split_at_gaps(obj)
     else:
         if isinstance(obj, Stream):
             obj = Stream([unmask_gaps(t, fill_value=fill_value, inplace=False) for t in obj])
@@ -497,14 +593,37 @@ def write_mseed(
         if enc_upper != "FLOAT64":
             obj = _downcast_float64_to_float32(obj)
 
+    if integerize:
+        for t in _as_stream(obj):
+            integerize_trace(t)
+
+    auto = isinstance(encoding, str) and encoding.lower() == "auto"
     write_kwargs = {"format": "MSEED"}
-    if encoding is not None:
+    if encoding is not None and not auto:
         write_kwargs["encoding"] = encoding
     if reclen is not None:
         write_kwargs["reclen"] = reclen
+    if auto:
+        for t in _as_stream(obj):
+            if not hasattr(t.stats, "mseed"):
+                t.stats.mseed = {}
+            t.stats.mseed["encoding"] = _auto_encoding_for(t)
 
     def _do_write(target):
-        obj.write(str(target), **write_kwargs)
+        try:
+            obj.write(str(target), **write_kwargs)
+        except Exception as e:
+            # STEIM2 cannot represent sample differences beyond 30 bits
+            # (e.g. corrupt spikes); fall back to uncompressed INT32 for
+            # the integer traces and retry once.
+            if not auto or "STEIM" not in str(e).upper():
+                raise
+            if verbose:
+                print(f"[write_mseed] STEIM2 failed for {target} ({e}); retrying with INT32")
+            for t in _as_stream(obj):
+                if t.stats.mseed.get("encoding") == "STEIM2":
+                    t.stats.mseed["encoding"] = "INT32"
+            obj.write(str(target), **write_kwargs)
 
     if overwrite_ok:
         try:
@@ -1003,15 +1122,20 @@ def preprocess_stream_before_write(
         Upper bound passed to ``downsample_stream_to_common_rate()``.
     unmask_before_write
         If True, replace masked gaps with ``fill_value`` before returning.
+        With ``fill_value=None``, masked traces are split at their gaps
+        instead (gaps skipped, not filled).
     fill_value
-        Fill value used when unmasking masked gaps.
+        Fill value used when unmasking masked gaps. ``None`` means "never
+        fill": merges leave gaps masked (integer data stay integer) and
+        masked traces are split at their gaps.
     verbose
         If True, print warnings/debug information.
 
     Returns
     -------
     Stream | Trace
-        Object of the same type as the input.
+        Object of the same type as the input. A lossless call (fill_value=None)
+        that splits a Trace at gaps returns a Stream.
     """
     if bypass_processing:
         return obj.copy() if copy else obj
@@ -1074,6 +1198,7 @@ def preprocess_stream_before_write(
             allow_timeshift=allow_timeshift,
             max_shift_seconds=max_shift_seconds,
             return_stream_only=True,
+            fill_value=np.nan if fill_value is not None else None,
             verbose=verbose,
         )
 
@@ -1081,15 +1206,23 @@ def preprocess_stream_before_write(
     # Convert masked gaps to plain arrays before write
     # ------------------------------------------------------------------
     if unmask_before_write:
-        st2 = Stream()
-        for tr in st:
-            st2.append(unmask_gaps(tr, fill_value=fill_value, inplace=False))
-        st = st2
+        if fill_value is None:
+            st = split_at_gaps(st)
+        else:
+            st2 = Stream()
+            for tr in st:
+                st2.append(unmask_gaps(tr, fill_value=fill_value, inplace=False))
+            st = st2
 
     # ------------------------------------------------------------------
     # Final cleanup
     # ------------------------------------------------------------------
     if drop_empty:
         remove_empty_traces(st, inplace=True)
+    else:
+        for tr in [t for t in st if t.stats.npts == 0]:
+            st.remove(tr)
 
+    if isinstance(original, Trace) and fill_value is None and len(st) > 1:
+        return st
     return _return_same_type(original, st)

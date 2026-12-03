@@ -12,6 +12,8 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+import numpy as np
+
 
 def _scan(source, db, patterns, *, strict, errors, counts):
     from obspy import UTCDateTime, read
@@ -52,8 +54,13 @@ def stage_miniseed_tree(input_root, staging_sds, *, patterns=('*.mseed', '*.mini
                         dry_run=False, strict=True, verbose=True, write_mode='merge'):
     """Index by actual UTC trace time, read and merge one day at a time.
 
-    Existing staging files are updated by EnhancedSDSClient. Source files are
-    never modified. In strict mode scan/read errors abort before a final merge.
+    Existing staging files are updated by EnhancedSDSClient (lossless by
+    default: integer data stay integer, gaps are skipped not filled, STEIM2).
+    Overlapping copies of the same samples merge silently; overlaps whose
+    samples differ keep the later-starting segment and are listed under
+    'conflicts' in the report (``conflict_samples`` counts every sample in such
+    an overlap, not only the samples that differ). Source files are never modified.
+    In strict mode scan/read errors abort before a final merge.
     For non-strict mode, affected days may be incomplete: review errors.
     """
     from obspy import Stream, UTCDateTime, read
@@ -66,6 +73,7 @@ def stage_miniseed_tree(input_root, staging_sds, *, patterns=('*.mseed', '*.mini
     if source == staging or source in staging.parents or staging in source.parents:
         raise ValueError('Input and staging SDS directories must not contain one another')
     counts, errors = Counter(), []
+    conflicts = []
     with tempfile.TemporaryDirectory(prefix='flovopy_mseed_index_') as tmp:
         with sqlite3.connect(Path(tmp) / 'index.sqlite') as db:
             db.execute('CREATE TABLE files (day TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY(day,path))')
@@ -73,6 +81,8 @@ def stage_miniseed_tree(input_root, staging_sds, *, patterns=('*.mseed', '*.mini
             days = [row[0] for row in db.execute('SELECT DISTINCT day FROM files ORDER BY day')]
             if not days:
                 raise ValueError(f'No valid MiniSEED found under {source}')
+            if not dry_run:
+                staging.mkdir(parents=True, exist_ok=True)
             client = None if dry_run else EnhancedSDSClient(str(staging))
             for day in days:
                 start = UTCDateTime(day)
@@ -100,9 +110,28 @@ def stage_miniseed_tree(input_root, staging_sds, *, patterns=('*.mseed', '*.mini
                 if not stream:
                     continue
                 stream.sort(keys=['starttime'])
-                # method=0 does not silently overwrite conflicting overlapping samples.
+                # Identical overlaps (e.g. the same hour present in two files)
+                # merge cleanly with either method. Where overlapping samples
+                # DIFFER, method=0 masks both versions, which (with gaps now
+                # skipped, not filled) would silently drop that data. So merge
+                # with method=1 (the later-starting segment wins) and report
+                # every conflicting overlap: samples present after method=1 but
+                # masked after method=0.
                 try:
-                    stream.merge(method=0, fill_value=None)
+                    m0 = stream.copy()
+                    m0.merge(method=0, fill_value=None)
+                    stream.merge(method=1, fill_value=None)
+                    present0 = {}
+                    for tr in m0:
+                        present0[tr.id] = present0.get(tr.id, 0) + int(
+                            tr.stats.npts - np.ma.count_masked(tr.data))
+                    for tr in stream:
+                        n1 = int(tr.stats.npts - np.ma.count_masked(tr.data))
+                        lost = n1 - present0.pop(tr.id, 0)
+                        if lost > 0:
+                            counts['conflict_samples'] += lost
+                            conflicts.append({'day': day, 'id': tr.id, 'samples': lost,
+                                              'sources': paths})
                 except Exception as exc:
                     counts['merge_errors'] += 1
                     errors.append(f'{day}: {exc}')
@@ -118,7 +147,7 @@ def stage_miniseed_tree(input_root, staging_sds, *, patterns=('*.mseed', '*.mini
                 if verbose:
                     print(f'{day}: {len(paths)} source files, {len(stream)} merged trace segments')
     return {'input': str(source), 'staging_sds': str(staging), 'dry_run': dry_run,
-            'counts': dict(counts), 'errors': errors}
+            'counts': dict(counts), 'errors': errors, 'conflicts': conflicts}
 
 
 def ingest_miniseed_tree(input_root, target_sds, *, staging_sds, merge_mode='fast',
