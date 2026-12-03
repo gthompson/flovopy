@@ -1,12 +1,12 @@
 # Win-SUDS wrappers
 
-`flovopy.core.winsuds` wraps seven external utilities: DEMUX, IRIG, SUD2MSED, SUD2SAC, SUD2GSE, SUD2ASC and SUD2MAT. It requires only Python's standard library at import time. Actual conversions require a compatible Windows host and the Win-SUDS executable distribution; these executables are not bundled, downloaded or replaced by FLOVOpy. FLOVOpy's existing ObsPy-based `vdap.read_dmx_file` remains a separate reader.
+`flovopy.legacy.suds.winsuds` (formerly `flovopy.core.winsuds`, still importable with a FutureWarning) wraps seven external utilities: DEMUX, IRIG, SUD2MSED, SUD2SAC, SUD2GSE, SUD2ASC and SUD2MAT. It requires only Python's standard library at import time. Actual conversions require a compatible Windows host and the Win-SUDS executable distribution; these executables are not bundled, downloaded or replaced by FLOVOpy. FLOVOpy's existing ObsPy-based `vdap.read_dmx_file` remains a separate reader.
 
 The original command flags are preserved. Executables are resolved using PATH, or an explicit `tool_dir` which never falls back to another installation. Configure the normal Win-SUDS environment, including SUDS_ETC when required, before starting Python. There is no automatic Wine execution.
 
 ```python
 from pathlib import Path
-from flovopy.core import winsuds
+from flovopy.legacy.suds import winsuds
 
 print(winsuds.find_tools(tool_dir=r'C:\suds\bin'))
 work = Path(r'C:\work')  # existing destination directory

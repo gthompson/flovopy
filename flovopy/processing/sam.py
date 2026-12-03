@@ -34,7 +34,7 @@ from obspy.geodetics.base import gps2dist_azimuth
 # flovopy core utilities
 # =============================================================================
 from flovopy.core.trace_utils import sanitize_stream
-from flovopy.core.vdap import fix_legacy_vdap_id  
+from flovopy.legacy.suds.vdap import fix_legacy_vdap_id  
 
 # =============================================================================
 # flovopy physics (magnitude & energy conversions)

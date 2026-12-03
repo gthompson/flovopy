@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 try:
-    from flovopy.core import winsuds as w
+    from flovopy.legacy.suds import winsuds as w
 except ImportError:
     spec=importlib.util.spec_from_file_location('winsuds',Path(__file__).with_name('winsuds.py'))
     w=importlib.util.module_from_spec(spec);spec.loader.exec_module(w)

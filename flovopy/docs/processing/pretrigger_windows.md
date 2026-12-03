@@ -24,7 +24,7 @@ print(result['qc'][[
 The same implementation is available from VDAP for discoverability:
 
 ```python
-from flovopy.core import vdap
+from flovopy.legacy.suds import vdap
 result = vdap.detect_pretrigger_window(st, settings=settings)
 ```
 

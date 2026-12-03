@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 from obspy import UTCDateTime
 from obspy.io.dmx.core import descript_trace_dtypes
-from flovopy.core.vdap import convert_dmx_to_seisan
+from flovopy.legacy.suds.vdap import convert_dmx_to_seisan
 
 
 def record(station, data):

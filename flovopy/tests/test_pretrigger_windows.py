@@ -78,7 +78,7 @@ class PublicPretriggerAPITests(unittest.TestCase):
         return tr
 
     def test_vdap_entry_point_uses_same_engine_and_settings(self):
-        from flovopy.core import vdap
+        from flovopy.legacy.suds import vdap
         tr=self.trace();cfg=Settings(network_min_stations=1,compute_hilbert=False)
         generic=detect_pretrigger_window(tr,settings=cfg)
         wrapped=vdap.detect_pretrigger_window(tr,settings=cfg)
