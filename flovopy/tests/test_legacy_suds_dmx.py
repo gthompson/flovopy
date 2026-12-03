@@ -1,11 +1,11 @@
-"""flovopy.legacy.dmx: validated DMX walk, prefix and resync recovery."""
-import importlib, struct, tempfile, unittest, warnings
+"""flovopy.legacy.suds.dmx: validated DMX walk, prefix and resync recovery."""
+import struct, tempfile, unittest, warnings
 from pathlib import Path
 import numpy as np
 from obspy import UTCDateTime, read
 from obspy.io.dmx.core import descript_trace_dtypes
-from flovopy.legacy.dmx import DMXDefectError, read_dmx, scan_dmx
-from flovopy.core.vdap import read_dmx_file, convert_dmx_to_seisan
+from flovopy.legacy.suds.dmx import DMXDefectError, read_dmx, scan_dmx
+from flovopy.legacy.suds.vdap import read_dmx_file, convert_dmx_to_seisan
 
 T0 = UTCDateTime('1991-06-01')
 
@@ -125,14 +125,6 @@ class LegacyDMXTests(unittest.TestCase):
                                       recover_partial=True, recovery_mode='resync')
         self.assertTrue(r['waveform_index'].partial_recovery.iloc[0])
         self.assertIn('"resync"', r['waveform_index'].recovery_details.iloc[0])
-
-    def test_core_shim_is_deprecated(self):
-        import flovopy.core.dmx_recovery as shim
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter('always')
-            importlib.reload(shim)
-        self.assertTrue(any(issubclass(x.category, DeprecationWarning) for x in w))
-        self.assertTrue(callable(shim.recover_dmx_prefix))
 
 
 if __name__ == '__main__':

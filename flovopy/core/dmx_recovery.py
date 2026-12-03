@@ -1,14 +1,15 @@
-"""Deprecated: moved to :mod:`flovopy.legacy.dmx`.
+"""Deprecated alias: moved to flovopy.legacy.suds.dmx.
 
-``recover_dmx_prefix``, ``inspect_prefix`` and ``compare_ascii`` keep their
-signatures and return values; new code should use ``flovopy.legacy.dmx.read_dmx``.
+recover_dmx_prefix, inspect_prefix and compare_ascii keep their signatures and
+return values; new code should use flovopy.legacy.suds.read_dmx(path, mode=...).
 """
 import warnings
 
-from flovopy.legacy.dmx import compare_ascii, inspect_prefix, recover_dmx_prefix  # noqa: F401
+from flovopy.legacy.suds.dmx import compare_ascii, inspect_prefix, recover_dmx_prefix  # noqa: F401
 
-warnings.warn('flovopy.core.dmx_recovery is deprecated; use flovopy.legacy.dmx',
-              DeprecationWarning, stacklevel=2)
+warnings.warn('flovopy.core.dmx_recovery has moved to flovopy.legacy.suds.dmx '
+              '(recover_dmx_prefix(path) == read_dmx(path, mode="prefix"))',
+              FutureWarning, stacklevel=2)
 
 
 def read_empty():

@@ -1,7 +1,7 @@
 from pathlib import Path
 import tempfile,unittest
 from obspy import UTCDateTime
-from flovopy.core.vdap import parse_hypo71_line,parse_hypo71_file,parse_vdap_phase_line,read_vdap_pha_file
+from flovopy.legacy.hypo71 import parse_hypo71_line,parse_hypo71_file,parse_vdap_phase_line,read_vdap_pha_file
 
 FIXTURES=Path(__file__).parent/'data/vdap'
 class VDAPIngestTests(unittest.TestCase):
@@ -68,7 +68,7 @@ class VDAPIngestTests(unittest.TestCase):
                 parse_vdap_phase_line(bad,network='XB')
 
     def test_multievent_blocks_and_filters(self):
-        from flovopy.core.vdap import read_vdap_pha_blocks,dedupe_picks,filter_picks_near_median
+        from flovopy.legacy.hypo71 import read_vdap_pha_blocks,dedupe_picks,filter_picks_near_median
         text='\n'.join(['BUGZIPU0 91 731162835.39       37.49 S 1','BUGZIPU0 91 731162835.39','garbage','10',
                         '10','CABZ PU0 91 7311700 1.00','PI2ZIPU0 91 7311700 2.00','QADZIPU0 91 7311700 3.00',
                         'CRWZIPU0 91 7311710 3.00','100',''])
@@ -84,7 +84,7 @@ class VDAPIngestTests(unittest.TestCase):
         self.assertEqual(([p['station'] for p in kept],[p['station'] for p in rejected]),(['CAB','PI2','QAD'],['CRW']))
 
     def test_split_block_with_two_events(self):
-        from flovopy.core.vdap import split_picks_by_time_gap
+        from flovopy.legacy.hypo71 import split_picks_by_time_gap
         T=UTCDateTime('1991-07-10T12:00:00')
         def pk(sta,dt):return dict(station=sta,time=T+dt)
         first=[pk('CAB',0),pk('BUG',1),pk('FNG',2)];second=[pk('CAB',50),pk('BUG',51),pk('QAD',52)]

@@ -8,7 +8,7 @@ import numpy as np
 from obspy import UTCDateTime, read
 from obspy.io.dmx.core import descript_trace_dtypes
 
-from flovopy.core.vdap import convert_dmx_to_seisan, snap_sampling_rate
+from flovopy.legacy.suds.vdap import convert_dmx_to_seisan, snap_sampling_rate
 
 VDAP_RATE = float(np.float32(3125 / 31))  # header value, 100.80644989...
 

@@ -3,8 +3,8 @@ from pathlib import Path
 import numpy as np
 from obspy import UTCDateTime
 from obspy.io.dmx.core import descript_trace_dtypes
-from flovopy.core.vdap import read_dmx_file,convert_dmx_to_seisan
-from flovopy.legacy.dmx import inspect_prefix
+from flovopy.legacy.suds.vdap import read_dmx_file,convert_dmx_to_seisan
+from flovopy.legacy.suds.dmx import inspect_prefix
 
 def record(station='AAAZ'):
     desc=np.zeros(1,dtype=descript_trace_dtypes)

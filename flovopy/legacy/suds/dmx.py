@@ -28,7 +28,6 @@ headers). For an undamaged file the returned Stream equals ObsPy's.
 from __future__ import annotations
 
 import hashlib
-import io
 import re
 import struct
 from pathlib import Path
