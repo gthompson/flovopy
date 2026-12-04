@@ -52,6 +52,20 @@ The report holds `method`, `source_sha256`, `source_bytes`, `valid_prefix_bytes`
 
 Agreement between overlapping copies supports the structural recovery; it does not validate acquisition clocks or signal quality.
 
+## MUX reader (Python DEMUX): `flovopy.legacy.suds.mux`
+
+`read_mux(path, mode='strict'|'prefix'|'resync', guard_block=True, infer_timing=False, sample_range=None)` reads a multiplexed PC-SUDS file (`.WVI`, or the gzip-compressed `.WVZ`) directly and returns `(Stream, report)`; no Win-SUDS executable is needed.
+
+Layout: STATIONCOMP structures (id 5, 76 bytes) list the channels in order (network bytes 0-3, station 4-8, component 9). Each MUXDATA structure (id 6) has a 32-byte header (`netname[4]`, `begintime` f8, `loctime` i2, `numchans` i2, `dig_rate` f4, `typedata` c, `descript` c, `spareg` i2, `numsamps` i4, `blocksize` i4) followed by `blocksize` samples of channel 0, then channel 1, and so on (channel-major within each block).
+
+- Intact files: the result equals DEMUX.EXE's DMX read with `read_dmx()` (ids, start times, rates, dtypes, samples). Validated on the INETER/Telica 1999-2000 archive (`/mnt/10TB_A/NICARAGUA/mel/raw`).
+- Damaged files: DEMUX.EXE writes a header-only DMX when any structure is damaged. `read_mux` validates every tag and MUXDATA header; `prefix` keeps blocks before the first defect, `resync` continues at the next valid MUXDATA block (begintime within 2 days of the first block and followed by a valid tag). The block just before each defect is dropped by default (`guard_block`), because inserted bytes inside its samples are what usually break the next tag.
+- Every block is placed by its own `begintime`; non-contiguous blocks start a new trace, so a dropped block leaves a gap instead of being closed up.
+- Truncated `.WVZ` gzip streams yield their readable prefix and are reported as a defect.
+- Unlike DEMUX.EXE, no TIMECORRECTION structures are applied.
+- `infer_timing=True` (opt-in) recovers blocks whose header start was overwritten (from the sync byte up to the first 22 bytes, i.e. tag, network and low begintime bytes). A block is accepted only at exactly the expected file position, with its last 20 header bytes (loctime .. blocksize) identical to the previous block's, and followed by a valid structure, another such block or end of file. Its begintime is the previous block's end time, unless the stored begintime is still within half a sample of it. Inferred blocks become separate traces with `stats.mux.timing_inferred = True` and are listed in `report['inferred_blocks']`. In the INETER archive it accepts 115 blocks in 6 events (their stored begintimes are garbage), but every one of those blocks also holds out-of-range samples, so none survives `sample_range=(0, 4095)`: there, the header damage came with data damage.
+- `sample_range=(lo, hi)` (opt-in) rejects a block with any sample outside the range, e.g. `(0, 4095)` for 12-bit offset-binary data. In the INETER archive it removed garbage blocks with valid headers from 5 damaged events.
+
 ## IRIG time codes: `flovopy.legacy.suds.irig`
 
 Reads the recorded IRIG channel(s) of a SUDS stream in pure Python (no Win-SUDS `IRIG.EXE`) and measures how far each digitizer's header clock is from the time code. Nothing changes unless `apply_irig_corrections` is called.

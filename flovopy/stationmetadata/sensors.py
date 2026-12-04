@@ -63,6 +63,11 @@ def ChaparralM25() -> float:
         float: Sensitivity in volts per pascal (V/Pa).
     """
     voltsPerPaLowGain = 0.4  # recommended for 24-bit digitizers
+    # 0.4 V/Pa is the low-gain output, as in the NRL ('Chaparral Physics', '25', 'Low: 0.4 V/Pa').
+    # build.sensor_type_dispatch used to override this with 0.05 V/Pa (8x too low a
+    # sensitivity, so pressures 8x too high); it now uses this function. Checked at KSC against
+    # a co-located infraBSU (BCHH1 2017-2020: 0.37-0.45 V/Pa on launches that did not clip). See the comment
+    # in build.py, "Chaparral M-25 overall sensitivity".
     return voltsPerPaLowGain
 
 

@@ -28,7 +28,8 @@ def new_service_run(project_yaml, start_date, end_date=None, run_id=None):
         "service_run": {"id": run_id, "start_date": str(start_date), "end_date": end_date},
         "paths": {"raw": "00_download", "conversion": "10_conversion", "archive": "20_archive", "qc": "30_qc"},
         "sources": {
-            "centaur": {"enabled": True, "input": "00_download/Centaur", "mode": "fast"},
+            "centaur": {"enabled": True, "input": "00_download/Centaur", "mode": "fast",
+                        "seed_band_codes": True},   # D?? -> C??/H?? by sample rate (ingest.seedcodes)
             "gem": {"enabled": True, "raw": "00_download/Gem/raw", "converted": "10_conversion/Gem/mseed"},
             "silicon_audio": {"enabled": True, "input": "00_download/SiliconAudio"},
             "guralp": {"enabled": True, "input": "00_download/Guralp"},
@@ -67,10 +68,27 @@ def ingest_centaur(project_yaml, run_id, *, mode=None, dry_run=False, source=Non
     mode = mode or scfg.get("mode", "fast")
     target = master_sds(project)
     target.mkdir(parents=True, exist_ok=True)
+    renamed = None
+    if scfg.get("seed_band_codes", True):
+        # The Centaur writes D?? (>= 250 sps) for broadband sensors; SEED wants C?? (250-999 sps) or
+        # H?? (80-249 sps). Stage a renamed copy (lossless header edit) and merge that instead.
+        from .seedcodes import rename_centaur_sds
+        stage = root / "20_archive" / "Centaur" / "SDS_seed_band_codes"
+        if stage.exists() and any(stage.iterdir()):
+            shutil.rmtree(stage)            # derived from `src`; rebuilt on every run
+        renamed = rename_centaur_sds(src, stage, dry_run=dry_run, verbose=progress_every > 0)
+        if not dry_run:
+            src = stage
+        if any(d.name[:2] in ("DD", "DH") for d in target.glob("*/*/*/*.D")):
+            import warnings
+            warnings.warn(f"{target} still has Centaur D?? channels; new data are merged as C??/H??. "
+                          "Rename the archive (lossless header edit) so that each channel has one code.")
     # Generic FLOVOpy merger keeps its own transaction DB/cache beside the master SDS.
     summary = merge_sds_archives(src, target, mode=mode, dry_run=dry_run, progress_every=progress_every)
     result = summary.as_dict()
     result.update({"source": str(src), "target": str(target), "instrument": "centaur", "source_files": count})
+    if renamed is not None:
+        result["seed_band_codes"] = renamed
     return result
 
 
