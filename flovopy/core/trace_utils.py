@@ -909,7 +909,7 @@ def fix_trace_id(trace, legacy=False, netcode=None, verbose=False):
         print(f"Initial ID: {old_id}")
 
     if legacy:
-        from flovopy.core.vdap import fix_legacy_vdap_id
+        from flovopy.legacy.suds.vdap import fix_legacy_vdap_id
         fix_legacy_vdap_id(trace, network=netcode)
 
     if not trace.stats.network and netcode:

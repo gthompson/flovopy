@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple, Set, Iterator
+import numpy as np
 import pandas as pd
 
 from obspy import read, Stream, UTCDateTime
@@ -20,7 +21,31 @@ class EnhancedSDSClient(Client):
     - UTC day helpers
     - SDS filename construction
     - NSLC discovery with filesystem fallback
+
+    Writing is lossless by default (see ``WRITE_DEFAULTS``): sample values and
+    integer data types are preserved, gaps are skipped (traces are split at
+    gaps, never filled with zeros or NaNs), integer data are written as STEIM2
+    (INT32 fallback when STEIM2 cannot represent a sample difference), and
+    float data whose values are all integral are written as integers. Pass the
+    old keywords explicitly (e.g. ``fill_value=0.0, ensure_float32_data=True,
+    sanitize=True, drop_empty=True``) to get the previous lossy behaviour.
     """
+
+    #: Default keyword arguments for write_stream()/write_trace()/ingest_files().
+    #: Any of these can be overridden per call.
+    WRITE_DEFAULTS = {
+        # pre-write pipeline
+        "ensure_float32_data": False,   # keep integer counts as integers
+        "sanitize": False,              # no zero trimming/masking, no float cast
+        "drop_empty": False,            # keep flat (constant) traces; zero-length
+                                        # traces are always dropped
+        "unmask_before_write": True,
+        "fill_value": None,             # None => split at gaps, never fill
+        # writer
+        "integerize": True,             # integral float data -> int32
+        "encoding": "auto",             # STEIM2 for ints, FLOAT32/64 for floats
+        "reclen": 4096,
+    }
 
     def __init__(
         self,
@@ -1150,28 +1175,35 @@ class EnhancedSDSClient(Client):
     def _split_trace_to_days(self, trace: Trace) -> Stream:
         """
         Split a Trace into one or more traces, each confined to a single UTC day.
+
+        Day ends are exclusive: a sample at exactly 00:00:00 belongs to the
+        following day only. Split is done by sample index, so masks and data
+        types are preserved and no sample is duplicated or dropped.
         """
+        import math
+
         out = Stream()
 
-        t0 = trace.stats.starttime
-        t1 = trace.stats.endtime
-
-        if t1 <= t0:
+        npts = trace.stats.npts
+        if npts == 0:
             return out
 
+        t0 = trace.stats.starttime
+        sr = trace.stats.sampling_rate
         day = UTCDateTime(t0.year, julday=t0.julday)
 
-        while day <= t1:
+        i0 = 0
+        while i0 < npts:
             next_day = day + 86400
-            seg_start = max(t0, day)
-            seg_end = min(t1, next_day)
-
-            if seg_start < seg_end:
+            # first sample index at or after next_day
+            i1 = min(npts, max(i0, int(math.ceil(round((next_day - t0) * sr, 6)))))
+            if i1 > i0:
                 tr_day = trace.copy()
-                tr_day.trim(seg_start, seg_end, nearest_sample=False)
-                if len(tr_day.data) > 0:
-                    out.append(tr_day)
-
+                if not (i0 == 0 and i1 == npts):
+                    tr_day.data = trace.data[i0:i1].copy()
+                    tr_day.stats.starttime = t0 + i0 / sr
+                out.append(tr_day)
+            i0 = i1
             day = next_day
 
         return out
@@ -1238,11 +1270,13 @@ class EnhancedSDSClient(Client):
             "max_sampling_rate",
             "unmask_before_write",
             "fill_value",
+            "integerize",
             "verbose",
         }
 
         writer_keys = {
             "fill_value",
+            "integerize",
             "pickle_fallback",
             "encoding",
             "reclen",
@@ -1316,6 +1350,7 @@ class EnhancedSDSClient(Client):
             pp_kwargs = dict(pipeline_kwargs)
             pp_kwargs["merge"] = False
             pp_kwargs["verbose"] = verbose
+            pp_kwargs.pop("integerize", None)   # writer/merge option only
 
             try:
                 st = preprocess_stream_before_write(st, **pp_kwargs)
@@ -1327,14 +1362,29 @@ class EnhancedSDSClient(Client):
             if st is None or len(st) == 0:
                 return Stream()
 
+        fill_value = pipeline_kwargs.get("fill_value", 0.0)
+        lossless = fill_value is None
+
+        if lossless and pipeline_kwargs.get("integerize", True):
+            # Restore integral float data to int32 before merging, so that an
+            # existing int32 SDS file and incoming data can merge (ObsPy will
+            # not merge traces of different dtypes).
+            from flovopy.core.miniseed_io import integerize_trace
+            for tr in st:
+                integerize_trace(tr)
+
         if merge_requested and len(st) > 1:
             try:
                 st = smart_merge(
                     st,
                     strategy=merge_strategy,
+                    sanitize_before_merge=bool(pipeline_kwargs.get("sanitize", True)),
                     allow_timeshift=allow_timeshift,
                     max_shift_seconds=max_shift_seconds,
                     return_stream_only=True,
+                    # None leaves gaps masked (and integer data integer);
+                    # they are split below rather than filled.
+                    fill_value=None if lossless else np.nan,
                     verbose=verbose,
                 )
             except Exception as e:
@@ -1347,10 +1397,18 @@ class EnhancedSDSClient(Client):
                     "smart_merge failed during SDS write preparation"
                 ) from e
 
-        try:
-            remove_empty_traces(st, inplace=True)
-        except Exception:
-            pass
+        if lossless:
+            from flovopy.core.miniseed_io import split_at_gaps
+            st = split_at_gaps(st)
+
+        if pipeline_kwargs.get("drop_empty", True):
+            try:
+                remove_empty_traces(st, inplace=True)
+            except Exception:
+                pass
+        else:
+            for tr in [t for t in st if t.stats.npts == 0]:
+                st.remove(tr)
 
         return st if st is not None else Stream()
 
@@ -1523,9 +1581,9 @@ class EnhancedSDSClient(Client):
                 merge_strategy="obspy"
                 harmonize_rates=True
                 max_sampling_rate=100.0
-                fill_value=0.0
-                encoding=None
-                reclen=4096
+                fill_value=None        (default: skip gaps; 0.0 fills them)
+                encoding="auto"        (default: STEIM2 ints, FLOAT32 floats)
+                reclen=4096            (default)
 
         Returns
         -------
@@ -1540,6 +1598,9 @@ class EnhancedSDSClient(Client):
 
         if stream is None or len(stream) == 0:
             return []
+
+        # Lossless defaults; explicit kwargs win.
+        kwargs = {**self.WRITE_DEFAULTS, **kwargs}
 
         # ------------------------------------------------------------
         # Split kwargs into pipeline vs writer kwargs
@@ -1743,9 +1804,9 @@ class EnhancedSDSClient(Client):
                 merge_strategy="both"
                 harmonize_rates=True
                 max_sampling_rate=100.0
-                fill_value=0.0
-                encoding=None
-                reclen=4096
+                fill_value=None        (default: skip gaps; 0.0 fills them)
+                encoding="auto"        (default: STEIM2 ints, FLOAT32 floats)
+                reclen=4096            (default)
 
         Returns
         -------
@@ -1777,7 +1838,6 @@ class EnhancedSDSClient(Client):
             merge_strategy="both",
             harmonize_rates=True,
             max_sampling_rate=100.0,
-            encoding=None,
             reclen=4096,
             verbose=True,
         )
