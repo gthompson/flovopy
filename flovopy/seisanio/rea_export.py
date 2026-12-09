@@ -6,8 +6,13 @@ ObsPy 1.5's header writer is repaired here:
   58.08 s is written as "58.8" and 58.012 s as "58.120". Origin times are
   rewritten, rounded correctly (with minute/hour/day carry);
 - a magnitude with no type is written as "W" (moment magnitude); it is
-  written with a blank type instead.
-RMS comes from ``origin.quality.standard_error``; callers should fill it.
+  written with a blank type instead;
+- a missing RMS (``origin.quality.standard_error`` None) is written as
+  "0.0", which reads as a perfect fit; it is blanked.
+Each origin gets one type-1 line, or two when it has more than three
+magnitudes. A continuation line (magnitudes 4-6) has blank station-count and
+RMS fields, which ObsPy always fills on an origin's first line, so the lines
+are assigned to origins by that field and not by adjacency.
 
 Originless-event anchors and dataset comments are caller policies. A manifest
 makes reruns idempotent for stable event IDs, verifies reused output hashes,
@@ -44,7 +49,7 @@ def _atomic_json(path, data):
         temporary.unlink(missing_ok=True)
 
 
-WRITER_VERSION = 'flovopy-nordic-repair-2'
+WRITER_VERSION = 'flovopy-nordic-repair-3'
 
 
 def _blank_unknown_magnitude_types(event):
@@ -62,12 +67,14 @@ def _round_time(t, step_ns):
 
 
 def repair_nordic_header_times(text, origins):
-    """Rewrite origin times in Nordic type-1 and H lines.
+    """Rewrite origin times in Nordic type-1 and H lines, and blank a missing RMS.
 
     ``origins`` lists origins in the order ObsPy writes them (preferred first,
-    then the others in event order). Consecutive type-1 lines belong to one
-    origin (a second line carries extra magnitudes); an H line belongs to the
-    preceding origin. Returns the repaired text.
+    then the others in event order). Each origin starts with a type-1 line
+    whose station-count/RMS field (columns 49-55) ObsPy always fills; a
+    following type-1 line with that field blank continues the same origin
+    (magnitudes 4-6). An H line belongs to the preceding origin. ``text`` must
+    be ObsPy's unrepaired output. Returns the repaired text.
     """
     lines = text.split('\n')
     index = -1
@@ -75,12 +82,18 @@ def repair_nordic_header_times(text, origins):
     for k, line in enumerate(lines):
         kind = line[79:80] if len(line) >= 80 else ''
         if kind == '1':
-            if previous_type != '1':
+            continuation = previous_type == '1' and not line[48:55].strip()
+            if not continuation:
                 index += 1
             if 0 <= index < len(origins) and origins[index].time is not None:
                 t = _round_time(origins[index].time, 100_000_000)
                 fields = f' {t.year:4d} {t.month:2d}{t.day:2d} {t.hour:2d}{t.minute:2d} {t.second + t.microsecond / 1e6:4.1f}'
-                lines[k] = fields + line[20:]
+                line = fields + line[20:]
+                if not continuation:
+                    quality = origins[index].quality
+                    if quality is None or quality.standard_error is None:
+                        line = line[:51] + '    ' + line[55:]
+                lines[k] = line
         elif kind == 'H' and 0 <= index < len(origins) and origins[index].time is not None:
             t = _round_time(origins[index].time, 1_000_000)
             fields = f' {t.year:4d} {t.month:2d}{t.day:2d} {t.hour:2d}{t.minute:2d} {t.second + t.microsecond / 1e6:6.3f}'

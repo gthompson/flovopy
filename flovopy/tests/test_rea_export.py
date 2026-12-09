@@ -33,6 +33,26 @@ class NordicRepairTests(unittest.TestCase):
                 back=read_events(str(r['written'][0]),format='NORDIC')[0].origins[0].time
                 self.assertLess(abs(back-UTCDateTime(when)),0.051)
 
+    def test_alternative_origins_keep_their_own_times_and_rms(self):
+        from obspy.core.event import Magnitude, OriginQuality
+        # Without H lines the type-1 lines of all origins are adjacent (the case that failed in step 80).
+        for high_accuracy in (False, True):
+          with self.subTest(high_accuracy=high_accuracy), tempfile.TemporaryDirectory() as tmp:
+            e=event('a',UTCDateTime('1991-06-04T14:01:54.21'))
+            pref=e.origins[0]; pref.quality=OriginQuality(standard_error=0.12)
+            # The preferred origin has four magnitudes, so ObsPy writes a continuation type-1 line for it.
+            e.magnitudes=[Magnitude(mag=m,origin_id=pref.resource_id) for m in (1.1,1.2,1.3,1.4)]
+            for k,(when,lat) in enumerate([('1991-06-04T14:01:53.81',15.10),('1991-06-04T14:01:54.16',15.20)]):
+                e.origins.append(Origin(time=UTCDateTime(when),latitude=lat,longitude=120.3,depth=4000,
+                                        resource_id=ResourceIdentifier(f'smi:local/origin/alt{k}')))
+            r=export_catalog_to_rea(Catalog(events=[e]),tmp,high_accuracy=high_accuracy)
+            ones=[l for l in r['written'][0].read_text().splitlines() if l[79:80]=='1']
+            self.assertEqual(len(ones),4)                                   # preferred, continuation, 2 alternatives
+            self.assertEqual([l[16:20].strip() for l in ones],['54.2','54.2','53.8','54.2'])
+            self.assertEqual([l[23:30].strip() for l in ones],['15.000','','15.100','15.200'])
+            self.assertEqual(ones[0][51:55].strip(),'0.1')                 # RMS from origin.quality
+            self.assertEqual([l[51:55].strip() for l in ones[2:]],['',''])  # missing RMS blank, not 0.0
+
     def test_ties_round_half_up(self):
         from flovopy.seisanio.rea_export import _round_time
         for when,want in [('1991-08-16T17:17:31.55','1991-08-16T17:17:31.6'),('1991-05-24T14:22:30.85','1991-05-24T14:22:30.9')]:
