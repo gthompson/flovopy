@@ -18,6 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 parquet = ["pyarrow"]
+earthscope = ["earthscope-sdk[dropoff]>=1.11"]
 
 [project.scripts]
 run-iceweb = "flovopy.wrappers.run_iceweb:main"
@@ -27,3 +28,4 @@ run-sds2disp = "flovopy.wrappers.run_sds2disp:main"
 run-fdsn2sds = "flovopy.wrappers.run_fdsn2sds:main"
 run-seisan2sds = "flovopy.wrappers.run_seisan2sds:main"
 flovopy-ingest = "flovopy.ingest.cli:main"
+flovopy-dropoff = "flovopy.sds.earthscope_dropoff:main"
