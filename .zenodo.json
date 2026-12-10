@@ -1,0 +1,13 @@
+{
+  "title": "FLOVOpy: Florida Virtual Volcano Observatory tools for Python",
+  "upload_type": "software",
+  "license": "MIT",
+  "creators": [
+    {
+      "name": "Thompson, Glenn",
+      "orcid": "0000-0002-9173-0097",
+      "affiliation": "University of South Florida, School of Geosciences, Tampa, FL, USA"
+    }
+  ],
+  "keywords": ["seismology", "volcano seismology", "ObsPy", "SEISAN", "SUDS", "legacy data recovery"]
+}

@@ -4,17 +4,28 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flovopy"
-version = "0.1.0"
-description = "Seismology and volcano observatory tools including Seisan parsing"
+version = "1.0.0"
+description = "Seismology and volcano observatory tools, including legacy data conversion (SUDS, SEISAN, HYPO71, BOB)"
+readme = "README.md"
+license = { text = "MIT" }
 authors = [
-  { name = "Your Name", email = "you@example.com" }
+  { name = "Glenn Thompson" }
 ]
-requires-python = ">=3.8"
+requires-python = ">=3.10"
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Intended Audience :: Science/Research",
+  "Topic :: Scientific/Engineering :: Physics",
+]
 dependencies = [
   "obspy",
   "pandas",
   "numpy"
 ]
+
+[project.urls]
+Repository = "https://github.com/gthompson/flovopy"
 
 [project.optional-dependencies]
 parquet = ["pyarrow"]

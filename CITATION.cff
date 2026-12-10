@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use FLOVOpy, please cite it as below."
+title: "FLOVOpy: Florida Virtual Volcano Observatory tools for Python"
+version: "1.0.0"
+date-released: "2026-12-10"
+authors:
+  - family-names: "Thompson"
+    given-names: "Glenn"
+    orcid: "https://orcid.org/0000-0002-9173-0097"
+    affiliation: "University of South Florida, School of Geosciences, Tampa, FL, USA"
+abstract: >
+  Python tools for volcano observatories and seismology research: waveform
+  processing, RSAM/DRS, spectrograms, amplitude source location, SDS archives,
+  and readers and converters for legacy datasets (PC-SUDS, SEISAN, HYPO71 and
+  the USGS BOB system). Used to build the 1991 Mount Pinatubo seismic archive.
+keywords:
+  - seismology
+  - volcano seismology
+  - ObsPy
+  - SEISAN
+  - SUDS
+  - legacy data recovery
+repository-code: "https://github.com/gthompson/flovopy"
+license: "MIT"
+type: software
