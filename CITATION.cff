@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use FLOVOpy, please cite it as below."
 title: "FLOVOpy: Florida Virtual Volcano Observatory tools for Python"
-version: "1.0.0"
+version: "0.2.0"
 date-released: "2026-12-10"
 authors:
   - family-names: "Thompson"
