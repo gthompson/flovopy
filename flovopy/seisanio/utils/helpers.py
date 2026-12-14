@@ -93,6 +93,7 @@ def write_wavfile(
     align_traces: bool = True,
     merge_method: int = 1,
     fill_value: float = 0.0,
+    basename: str | None = None,
 ) -> str:
     """
     Write a Stream using a SEISAN-style waveform filename.
@@ -108,6 +109,9 @@ def write_wavfile(
 
     numchans controls the filename suffix. If omitted, it is calculated
     after merging and alignment.
+
+    basename replaces the generated file name (the year/month directory
+    still follows the data), e.g. to resolve a name collision.
 
     Optional preprocessing runs before sorting, merging and alignment.
     The filename timestamp is taken from the earliest prepared trace.
@@ -192,7 +196,11 @@ def write_wavfile(
     else:
         date_prefix = f"{filetime.year:04d}-{filetime.month:02d}"
 
-    basename = (
+    if basename is not None:
+        if not basename or Path(basename).name != basename:
+            raise ValueError(f"basename must be a bare file name: {basename!r}")
+    else:
+        basename = (
         f"{date_prefix}-{filetime.day:02d}-"
         f"{filetime.hour:02d}{filetime.minute:02d}-"
         f"{filetime.second:02d}M."

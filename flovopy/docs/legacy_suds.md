@@ -42,6 +42,8 @@ The report holds `method`, `source_sha256`, `source_bytes`, `valid_prefix_bytes`
 
 `flovopy.legacy.suds.read_dmx_file` reads with `mode='strict'`. On a defect, `recover_partial=True` (reader default) retries with `recovery_mode` (`'prefix'` by default, or `'resync'`), emits a RuntimeWarning and adds `original_error` to `stats.dmx_recovery`; `recover_partial=False` returns an empty Stream. Fix/count-offset behaviour is applied once, after reading. `convert_dmx_to_seisan` defaults to `recover_partial=False`, so production output does not change silently; with `recover_partial=True` it passes `recovery_mode` through and adds `partial_recovery` and `recovery_details` columns to the waveform index.
 
+Two files can map to one SEISAN name: same corrected start second and same trace count. Identical streams are recorded as `duplicate`, sharing the first file's `wav_file`. Different streams fail with `collision="error"` (default). With `collision="shift"`, the later file's name moves a second at a time until it is free. The data keep their true start time, and `wav_name_shift_s` in the waveform index records the shift. Example: Montserrat 9609173E/F both start at 22:39:14.662 local, 8 s and 18 s long.
+
 `recover_dmx_prefix(path)` is `read_dmx(path, mode="prefix")`; it and `inspect_prefix`/`compare_ascii` keep their former signatures.
 
 ### Validation on archive data (Nevado del Ruiz OVSM, Galeras OVSP)

@@ -52,6 +52,7 @@ def convert_dmx_to_seisan(
     files=None,
     reader=None,
     overwrite: bool = False,
+    collision: str = "error",
     continue_on_error: bool = True,
     verbose: bool = False,
 ) -> dict:
@@ -96,7 +97,7 @@ def convert_dmx_to_seisan(
     row in trace_id_provenance (``trace_status`` ``no_samples``, ``flat`` or
     ``irig``, with an empty ``fixed_id``), the index counts them
     (``dropped_traces``, ``dropped_trace_ids``), and file_log has one row per
-    DMX file with its outcome (``written``, ``existing``, ``empty`` when no
+    DMX file with its outcome (``written``, ``existing``, ``duplicate``, ``empty`` when no
     trace is left, or ``failed``), so its rows add up to every file found.
 
     Returns DataFrames: waveform_index, trace_id_map (unique verified output-ID
@@ -110,6 +111,14 @@ def convert_dmx_to_seisan(
     to choose one source file per event. ``reader(path) -> Stream`` replaces
     read_dmx_file, e.g. :func:`read_wvm_file` for multiplexed files; it must
     apply the same sample fixes and set ``stats.vdap_original_id``.
+
+    Two files can map to one SEISAN name (same corrected start second and
+    trace count). If their prepared streams are identical, the later file is
+    a ``duplicate``: nothing is written and its index row points to the first
+    file. Otherwise ``collision="error"`` (default) fails the later file and
+    ``collision="shift"`` advances its file-name time a second at a time
+    until the name is free. The data keep their true start time; the index
+    column ``wav_name_shift_s`` records the shift (0 when there is none).
 
     Files with structural defects are failures unless recover_partial=True;
     recovery_mode ("prefix" or "resync") is passed to read_dmx_file, and the
@@ -129,6 +138,8 @@ def convert_dmx_to_seisan(
         not math.isfinite(sampling_rate) or sampling_rate <= 0
     ):
         raise ValueError("sampling_rate must be finite and positive")
+    if collision not in ("error", "shift"):
+        raise ValueError('collision must be "error" or "shift"')
     if max_files is not None and (
         isinstance(max_files, bool) or not isinstance(max_files, int) or max_files <= 0
     ):
@@ -149,7 +160,7 @@ def convert_dmx_to_seisan(
     index_columns = ["event_id", "dmx_file", "wav_file", "starttime", "endtime",
                      "stations", "channels", "ntraces", "status",
                      "raw_sampling_rate", "sampling_rate", "dmx_localtime", "dmx_timecorrect",
-                     "dropped_traces", "dropped_trace_ids"]
+                     "dropped_traces", "dropped_trace_ids", "wav_name_shift_s"]
     if time_correction is not None:
         index_columns += ["raw_starttime", "clock_offset_s", "clock_regime"]
     provenance_columns = ["dmx_file", "event_id", "original_id", "fixed_id", "status",
@@ -158,8 +169,8 @@ def convert_dmx_to_seisan(
                         "traces_no_samples", "traces_flat", "traces_irig", "wav_file", "error"]
     index_rows, provenance_rows, failures, file_log = [], [], [], []
     successful_map = {}
-    claimed_paths = {}
-    counts = dict(processed=len(files), written=0, existing=0, empty=0, failed=0)
+    claimed_paths = {}  # resolved output path -> (source file, stream fingerprint)
+    counts = dict(processed=len(files), written=0, existing=0, duplicate=0, empty=0, failed=0)
 
     recovery_reports = {}
     for i, dmx in enumerate(files, 1):
@@ -244,23 +255,43 @@ def convert_dmx_to_seisan(
                              clock_regime=label)
                 t = min(tr.stats.starttime for tr in st)
                 stage = "prepare"
-            name = (f"{t.year:04d}-{t.month:02d}-{t.day:02d}-"
-                    f"{t.hour:02d}{t.minute:02d}-{t.second:02d}M."
-                    f"{str(database).ljust(5, '_')}_{len(st):03d}")
-            target = outroot / f"{t.year:04d}" / f"{t.month:02d}" / name
-            key = target.resolve()
-            if key in claimed_paths:
-                raise ValueError(f"Output filename collision with {claimed_paths[key]}: {target}")
-            claimed_paths[key] = str(dmx)
-            existed = target.exists()
-            stage = "write"
-            wavpath = Path(write_wavfile(
-                st, outroot, database,
-                skip_existing=not overwrite,
-                sort_traces=False, merge_traces=False, align_traces=False,
-            ))
-            if wavpath.resolve() != key or not wavpath.is_file():
-                raise OSError(f"Writer did not produce expected file: {target}")
+            fingerprint = _stream_fingerprint(st)
+            name_shift = 0
+            while True:
+                tn = t + name_shift
+                name = (f"{tn.year:04d}-{tn.month:02d}-{tn.day:02d}-"
+                        f"{tn.hour:02d}{tn.minute:02d}-{tn.second:02d}M."
+                        f"{str(database).ljust(5, '_')}_{len(st):03d}")
+                target = outroot / f"{tn.year:04d}" / f"{tn.month:02d}" / name
+                key = target.resolve()
+                claim = claimed_paths.get(key)
+                if claim is None or claim[1] == fingerprint:
+                    break
+                if collision != "shift" or name_shift >= 59:
+                    raise ValueError(f"Output filename collision with {claim[0]}: {target}")
+                name_shift += 1
+            if claim is not None:
+                # Same data as a file already converted in this run.
+                wavpath = target
+                status = "duplicate"
+            else:
+                claimed_paths[key] = (str(dmx), fingerprint)
+                existed = target.exists()
+                stage = "write"
+                if name_shift:
+                    # The writer files by the data's own year and month.
+                    month_dir = outroot / f"{t.year:04d}" / f"{t.month:02d}"
+                    if month_dir != target.parent:
+                        raise ValueError(f"Shifted name leaves the month directory: {target}")
+                wavpath = Path(write_wavfile(
+                    st, outroot, database,
+                    skip_existing=not overwrite,
+                    sort_traces=False, merge_traces=False, align_traces=False,
+                    basename=name if name_shift else None,
+                ))
+                if wavpath.resolve() != key or not wavpath.is_file():
+                    raise OSError(f"Writer did not produce expected file: {target}")
+                status = "existing" if existed and not overwrite else "written"
             stage = "verify"
             # Index what is on disk, including when an existing file was reused.
             saved = read(str(wavpath), headonly=True)
@@ -273,7 +304,6 @@ def convert_dmx_to_seisan(
             if any(not math.isclose(tr.stats.sampling_rate, expected_rates[tr.id], rel_tol=1e-9)
                    for tr in saved):
                 raise ValueError("Saved sample rates differ; regenerate with overwrite=True")
-            status = "existing" if existed and not overwrite else "written"
             index_rows.append(dict(
                 event_id=event_id, dmx_file=str(dmx), wav_file=str(wavpath),
                 starttime=min(tr.stats.starttime for tr in saved).isoformat(),
@@ -287,6 +317,7 @@ def convert_dmx_to_seisan(
                 dmx_localtime=header["localtime_all"], dmx_timecorrect=header["timecorrect_all"],
                 dropped_traces=len(dropped),
                 dropped_trace_ids=";".join(f"{old}:{why}" for old, why, _ in dropped),
+                wav_name_shift_s=name_shift,
                 **clock,
             ))
             successful_map.update(proposed)
@@ -545,6 +576,16 @@ def fix_legacy_vdap_id(
 # ============================================================================
 # Helpers
 # ============================================================================
+
+def _stream_fingerprint(st):
+    """Hash of trace IDs, start times, rates and samples, to spot duplicates."""
+    import hashlib
+    h = hashlib.sha1()
+    for tr in sorted(st, key=lambda tr: (tr.id, tr.stats.starttime)):
+        h.update(f"{tr.id}|{tr.stats.starttime.ns}|{tr.stats.sampling_rate!r}|".encode())
+        h.update(np.ascontiguousarray(tr.data).tobytes())
+    return h.hexdigest()
+
 
 def _dmx_time_fields(st):
     """Collect SUDS descriptrace ``localtime``/``timecorrect`` values from a DMX stream."""
