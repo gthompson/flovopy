@@ -49,6 +49,8 @@ def convert_dmx_to_seisan(
     out_failures: str | Path | None = None,
     out_trace_id_provenance: str | Path | None = None,
     out_file_log: str | Path | None = None,
+    files=None,
+    reader=None,
     overwrite: bool = False,
     continue_on_error: bool = True,
     verbose: bool = False,
@@ -104,6 +106,11 @@ def convert_dmx_to_seisan(
     CSV/LaTeX exports are optional; empty tables retain their column names.
     Per-file exceptions are collected unless continue_on_error=False.
 
+    ``files`` (an explicit list of paths) replaces the ``pattern`` search, e.g.
+    to choose one source file per event. ``reader(path) -> Stream`` replaces
+    read_dmx_file, e.g. :func:`read_wvm_file` for multiplexed files; it must
+    apply the same sample fixes and set ``stats.vdap_original_id``.
+
     Files with structural defects are failures unless recover_partial=True;
     recovery_mode ("prefix" or "resync") is passed to read_dmx_file, and the
     index then gains partial_recovery and recovery_details columns.
@@ -129,7 +136,11 @@ def convert_dmx_to_seisan(
 
     event_id_func = extract_event_id if event_id_func is None else event_id_func
     id_fixer = fix_legacy_vdap_id if id_fixer is None else id_fixer
-    files = [p for p in discover_dmx_files(rawtop, pattern) if p.is_file()]
+    if files is not None:
+        files = sorted(Path(f).expanduser() for f in files)
+        files = [p for p in files if p.is_file()]
+    else:
+        files = [p for p in discover_dmx_files(rawtop, pattern) if p.is_file()]
     if max_files is not None:
         files = files[:max_files]
     if not files:
@@ -167,12 +178,17 @@ def convert_dmx_to_seisan(
             if verbose:
                 print(f"[{i}/{len(files)}] {event_id}: {dmx}")
             stage = "read"
-            st = read_dmx_file(dmx, defaultnet=network, verbose=verbose, recover_partial=recover_partial,
-                               recovery_mode=recovery_mode)
+            if reader is not None:
+                st = reader(dmx)
+            else:
+                st = read_dmx_file(dmx, defaultnet=network, verbose=verbose,
+                                   recover_partial=recover_partial, recovery_mode=recovery_mode)
             if not st:
                 raise ValueError("DMX reader returned an empty stream")
             if any(hasattr(t.stats,"dmx_recovery") for t in st):
                 recovery_reports[str(dmx)] = dict(st[0].stats.dmx_recovery)
+            elif any(hasattr(t.stats, "mux_recovery") for t in st):
+                recovery_reports[str(dmx)] = dict(st[0].stats.mux_recovery)
             stage = "prepare"
             traces_read = len(st)
             for tr in list(st):
@@ -588,12 +604,55 @@ def discover_dmx_files(rawtop, pattern):
     return sorted(Path(rawtop).glob(pattern))
 
 
-def extract_event_id(dmx_path: Path):
+def extract_event_id(dmx_path: Path, extensions=("DMX",)):
     """
-    Extract YYMMDDNN from YYMMDDNN.DMX
+    Extract YYMMDDNN from YYMMDDNN.DMX (case-insensitive).
+
+    ``extensions`` lists accepted extensions, e.g. ("DMX", "WVM"). The counter
+    NN is two base-36 characters; a few archive names have a non-alphanumeric
+    counter character (e.g. ``9507280!``), which is accepted and kept.
     """
-    m = re.match(r"(\d{6}[0-9A-Z]{2})\.DMX$", dmx_path.name.upper())
+    exts = "|".join(re.escape(e.upper()) for e in extensions)
+    m = re.match(rf"(\d{{6}}[0-9A-Z!#$%&_-]{{2}})\.(?:{exts})$", Path(dmx_path).name.upper())
     return m.group(1) if m else None
+
+
+def read_wvm_file(wvm_file: str | Path, fix: bool = True, defaultnet: str = "", *,
+                  recovery_modes=("strict", "prefix", "resync")) -> Stream:
+    """Read a multiplexed PC-SUDS (WVM/WVI/WVZ) file like :func:`read_dmx_file` reads a DMX.
+
+    Uses :func:`flovopy.legacy.suds.mux.read_mux`, trying ``recovery_modes`` in
+    order until one returns traces; for an intact file the traces equal
+    DEMUX.EXE + read_dmx (ids, start times, rates, samples). With ``fix=True``
+    an empty network becomes ``defaultnet`` and 12-bit unsigned samples
+    (SUDS type 's', offset binary) have 2048 subtracted, as int32; other types
+    are left as stored. Each trace gets ``stats.vdap_original_id`` and
+    ``stats.mux_read_mode``; a partial recovery also keeps the reader report in
+    ``stats.mux_recovery``. Returns an empty Stream if nothing is readable.
+    """
+    from flovopy.legacy.suds.mux import read_mux
+    st, report, used = Stream(), None, None
+    for mode in recovery_modes:
+        try:
+            st, report = read_mux(wvm_file, mode=mode)
+        except Exception:
+            continue
+        if st:
+            used = mode
+            break
+    if not st:
+        return Stream()
+    for tr in st:
+        tr.stats.vdap_original_id = tr.id
+        tr.stats.mux_read_mode = used
+        if used != "strict":
+            tr.stats.mux_recovery = {k: v for k, v in report.items() if k != "blocks"}
+        if fix:
+            if (tr.stats.network or "").strip().lower() in ("", "unk"):
+                tr.stats.network = defaultnet
+            if tr.stats.get("mux", {}).get("typedata") == "s":
+                tr.data = tr.data.astype(np.int32) - 2048
+    return st
 
 
 def detect_pretrigger_window(trace_or_stream, *, settings=None):

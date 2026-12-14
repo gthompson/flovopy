@@ -17,7 +17,8 @@ from ._geo import dm_to_decimal
 # HYPO71 parsing
 # -----------------------------------------------------------------------------
 
-def parse_hypo71_line(line: str, *, verbose: bool = False) -> Optional[dict]:
+def parse_hypo71_line(line: str, *, verbose: bool = False, dash_hemisphere: bool = False,
+                      require_magnitude: bool = True, extended: bool = False) -> Optional[dict]:
     """Parse the supported fixed-column HYPO71 summary dialect.
 
     Normalize hour/minute/second overflow by arithmetic from midnight.
@@ -25,6 +26,16 @@ def parse_hypo71_line(line: str, *, verbose: bool = False) -> Optional[dict]:
     retained in n_ass_raw/time_residual_raw without rejecting the origin.
     Return UTCDateTime origin_time and the existing VDAP numeric field names.
     Unsupported/malformed origin records return None (optionally logged).
+
+    Options for the standard HYPO71 layout (e.g. the Montserrat VDAP files):
+    ``dash_hemisphere=True`` reads HYPO71's ``-`` (or a blank) in the
+    hemisphere columns as the program default, north and west, so
+    ``16-42.73  62-10.51`` is 16.71 N, 62.18 W. ``require_magnitude=False``
+    gives ``magnitude=None`` for a blank magnitude field instead of rejecting
+    the line. ``extended=True`` also reads the standard fixed columns
+    ``gap`` (54-57), ``dmin_km`` (58-62), ``rms`` (63-67), ``erh_km`` (68-72),
+    ``erz_km`` (73-77) and ``quality`` (78-80); overflow (``*****``) or blank
+    values are None, and ``time_residual`` is then the RMS column.
     """
     try:
         year = int(line[0:2]); month = int(line[2:4]); day = int(line[4:6])
@@ -39,16 +50,24 @@ def parse_hypo71_line(line: str, *, verbose: bool = False) -> Optional[dict]:
         lat_min = float(line[21:26])
         lon_deg = int(line[27:30]); lon_hem = line[30].upper()
         lon_min = float(line[31:36])
+        if dash_hemisphere:
+            lat_hem = 'N' if lat_hem in '- ' else lat_hem
+            lon_hem = 'W' if lon_hem in '- ' else lon_hem
         if lat_hem not in 'NS' or lon_hem not in 'EW':
             raise ValueError('Missing/invalid hemisphere')
         if not (0 <= lat_min < 60 and 0 <= lon_min < 60):
             raise ValueError('Invalid coordinate minutes')
         latitude = dm_to_decimal(lat_deg, lat_min, lat_hem)
         longitude = dm_to_decimal(lon_deg, lon_min, lon_hem)
-        depth = float(line[37:43]); magnitude = float(line[44:50])
+        depth = float(line[37:43])
+        magtext = line[44:50].strip()
+        if not magtext and not require_magnitude:
+            magnitude = None
+        else:
+            magnitude = float(magtext)
         if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
             raise ValueError('Coordinates out of range')
-        if not all(math.isfinite(v) for v in (depth, magnitude)):
+        if not all(math.isfinite(v) for v in (depth, magnitude) if v is not None):
             raise ValueError('Nonfinite depth/magnitude')
         nraw = line[51:53].strip(); rraw = line[62:].strip()
         def optional(text, converter):
@@ -57,10 +76,21 @@ def parse_hypo71_line(line: str, *, verbose: bool = False) -> Optional[dict]:
                 return value if value is None or math.isfinite(value) else None
             except ValueError:
                 return None
-        return dict(origin_time=origin_time, latitude=latitude, longitude=longitude,
-                    depth_km=depth, magnitude=magnitude,
-                    n_ass=optional(nraw, int), time_residual=optional(rraw, float),
-                    n_ass_raw=nraw or None, time_residual_raw=rraw or None)
+        out = dict(origin_time=origin_time, latitude=latitude, longitude=longitude,
+                   depth_km=depth, magnitude=magnitude,
+                   n_ass=optional(nraw, int), time_residual=optional(rraw, float),
+                   n_ass_raw=nraw or None, time_residual_raw=rraw or None)
+        if extended:
+            padded = line.rstrip('\r\n').ljust(80)
+            out.update(gap=optional(padded[53:57].strip(), float),
+                       dmin_km=optional(padded[57:62].strip(), float),
+                       rms=optional(padded[62:67].strip(), float),
+                       erh_km=optional(padded[67:72].strip(), float),
+                       erz_km=optional(padded[72:77].strip(), float),
+                       quality=padded[77:80].strip() or None)
+            out['time_residual'] = out['rms']
+            out['time_residual_raw'] = padded[62:67].strip() or None
+        return out
     except (ValueError, IndexError, TypeError) as exc:
         if verbose:
             print(f'Failed to parse HYPO71 line: {line.rstrip()} | {exc}')

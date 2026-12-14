@@ -97,3 +97,35 @@ fixed, log = apply_irig_corrections(st, results)      # shifts start times of 'o
 `whole_hours` is a time-zone error, but the IRIG alone cannot say whether the header or the time-code generator was on local time. Apply the candidate (`use_candidates=('whole_hours',)`) only with independent evidence. `correction_s` is the number of seconds to add to start times; samples are never changed.
 
 **Validation.** Checked on 189,736 Nevado del Ruiz (OVSM, 2000–2015) and Galeras (OVSP, 2005) files, through the earlier stand-alone version of this code. On a 1,500-file sample this module reproduces that run on 2,502 of 2,507 IRIG traces. The other 5 are misread day-of-year codes; both versions class them unreliable.
+
+## Clock corrections per event: `flovopy.legacy.suds.timebase`
+
+A PC-SUDS header time comes from the acquisition PC's clock. The IRIG channel gives the time of the IRIG/GPS generator, which may itself be on local time. `timebase` keeps three layers apart: `UTC = raw - offset + zone`, where `offset = header - IRIG`.
+
+**1. Measurement.** There are up to three sources per event:
+- `measure_irig(stream)` decodes the file's IRIG channel with `check_irig`. Groups with 2 or more agreeing frames count. Short triggered records often hold only two frames, which `check_irig` alone calls unreliable. With `max_offset_s` set, larger offsets (e.g. a misread day of year) come back as `status='implausible'`. There is no limit by default, because a PC clock a whole day off is real (Montserrat, May 1998).
+- `stored_time_correction(stream)` returns the value Win-SUDS IRIG.EXE wrote. IRIG.EXE never rewrites the begin time. It stores `timecorrect` (and `rate_correct`) in every DMX trace descriptor, plus a TIMECORRECTION record in multiplexed files, so the corrected time is `begintime + timecorrect`. ObsPy and `read_dmx` keep the field in `stats.dmx.descripttrace` but do not apply it. This is why "the archived headers are uncorrected" even for files that IRIG.EXE processed.
+- `read_irig_log(path)` parses an IRIG.EXE log (`IRIG.LOG` or captured console output): one row per file with `delta_t_s`, `offset_s = -delta_t_s`, the rate and the frame and lock counts.
+
+`choose_clock_offset({'decoded': .., 'stored': .., 'log': ..})` picks the first available source by priority. It drops values above `max_abs_offset_s` and reports `agreement` ('single', 'agree' or 'disagree'). With `reference_s` (e.g. the value interpolated from neighbouring events), a disagreement is resolved to the closest source. On Montserrat, 2-frame decodes occasionally miss a seconds bit (an exact 8 s error); the IRIG.EXE log then agrees with the neighbours.
+
+**2. Fallback.** `OffsetInterpolator(keys, raw_times, offsets)` covers events with no measurement:
+- It interpolates linearly between the neighbours on either side in sequence order, never across a clock step (a jump larger than `max_step_s` plus `max_drift_s_per_day` over the gap).
+- At a step, or with one neighbour only, it takes the nearest neighbour, with the step (or the drift allowance) as the uncertainty.
+- It returns `method` ('measured', 'interpolated', 'nearest' or 'none') and `uncertainty_s`.
+
+**3. Time zone of the generator.** A `flovopy.core.clock.ClockRegimes` table with stream `irig`, whose rows are bounded by `seq_min`/`seq_max`. `event_sequence_key('9507280B')` gives `'199507280B'`, which sorts in recording order across the century.
+
+**Picks and hypocentres** made on IRIG-corrected files are already on IRIG time. `pick_time_basis(pick_times, raw_start, raw_end, offset_s)` tells whether the picks fall inside the record on the IRIG clock ('irig'), the raw clock ('raw'), both ('either') or neither (a misnamed or mistimed file).
+
+## Multiplexed files and source choice
+
+`read_wvm_file(path, defaultnet=...)` is the multiplexed-file counterpart of `read_dmx_file`. It uses `read_mux`, trying the strict, prefix and resync modes in turn. It subtracts 2048 only from SUDS type `s` (12-bit offset-binary) samples and records `stats.mux_read_mode` and `stats.mux_recovery`.
+
+On 3,909 Montserrat events (Jul 1995, Oct 1996, Apr 1997), `read_mux` on the WVM equalled the DMX for every event where both were readable: ids, begin times, rates and samples. That covers the original upper-case `.DMX` and the later lower-case `.dmx` re-demultiplexes, which use 96-byte descriptors. The WVM could also be partly recovered for 11 of the 12 events whose `.dmx` failed.
+
+`convert_dmx_to_seisan` now takes:
+- `files=` (an explicit list, e.g. one chosen source per event);
+- `reader=` (e.g. `read_wvm_file`).
+
+`extract_event_id(path, extensions=('DMX', 'WVM'))` accepts other extensions and non-alphanumeric counters (`9507280!`).
