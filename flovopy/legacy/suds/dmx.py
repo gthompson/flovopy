@@ -21,6 +21,11 @@ defect is discarded as a precaution, because the damage may have begun inside
 its samples. In ``prefix`` mode an independent SUD2ASC text file can instead
 confirm traces sample by sample (``ascii_file``).
 
+Trace descriptors are normally 64 bytes. Some PC-SUDS files (Montserrat ASN,
+1996-97) write a 96-byte descriptor: the same 64-byte layout followed by 32
+reserved bytes. Both sizes are read; the reserved bytes are skipped and kept
+in ``stats.dmx.descriptor_extra``. ObsPy rejects the 96-byte form.
+
 No byte edits, clock corrections, sample repairs, ID mapping or count offsets
 are applied. Header text is decoded as latin-1 (identical to ASCII for ASCII
 headers). For an undamaged file the returned Stream equals ObsPy's.
@@ -43,6 +48,7 @@ __all__ = ['read_dmx', 'scan_dmx', 'inspect_prefix', 'compare_ascii',
 MODES = ('strict', 'prefix', 'resync')
 TAG = struct.Struct('<cchii')
 DESCRIPTOR_SIZE = descript_trace_dtypes.itemsize
+DESCRIPTOR_SIZES = (DESCRIPTOR_SIZE, 96)   # 96: 64-byte layout + 32 reserved bytes
 RESYNC_WINDOW_S = 2 * 86400       # resync candidates must start within this of the first trace
 _STATION = re.compile(r'[A-Za-z0-9_]{1,5}')
 
@@ -78,7 +84,7 @@ def _check_tag(blob, pos, machine):
 
 def _check_trace(blob, pos, length, payload):
     """Validate a trace descriptor at pos (tag start). Return (descriptor record, None) or (None, reason)."""
-    if length != DESCRIPTOR_SIZE:
+    if length not in DESCRIPTOR_SIZES:
         return None, 'invalid_trace_descriptor: unexpected trace descriptor size'
     desc = np.frombuffer(blob, dtype=descript_trace_dtypes, count=1, offset=pos + TAG.size)[0]
     dtype = desc['datatype'].decode('latin-1')
@@ -167,6 +173,9 @@ def _trace(blob, rec):
     tr.stats.starttime = UTCDateTime(d.begintime)
     tag = _decode(np.frombuffer(blob, dtype=structtag_dtypes, count=1, offset=pos)[0], structtag_dtypes)
     tr.stats.dmx = AttribDict({'descripttrace': d, 'structtag': tag})
+    if length > DESCRIPTOR_SIZE:
+        start = pos + TAG.size + DESCRIPTOR_SIZE
+        tr.stats.dmx['descriptor_extra'] = blob[start:pos + TAG.size + length]
     return tr
 
 

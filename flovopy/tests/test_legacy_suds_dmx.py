@@ -15,13 +15,14 @@ def stationcomp(station):
     return struct.pack('<cchii', b'S', b'6', 5, len(body), 0) + body
 
 
-def record(station='AAAZ', data=(2048, 2049, 2050, 2047), start=T0, descriptor=b'\x00'):
+def record(station='AAAZ', data=(2048, 2049, 2050, 2047), start=T0, descriptor=b'\x00', extra=b''):
     data = np.asarray(data, dtype='<u2')
     desc = np.zeros(1, dtype=descript_trace_dtypes)
     desc['network'] = b'unk'; desc['st_name'] = station.encode(); desc['component'] = b'v'
     desc['begintime'] = float(start); desc['datatype'] = b's'; desc['length'] = len(data)
     desc['rate'] = 100; desc['descriptor'] = descriptor
-    return struct.pack('<cchii', b'S', b'6', 7, 64, len(data.tobytes())) + desc.tobytes() + data.tobytes()
+    return struct.pack('<cchii', b'S', b'6', 7, 64 + len(extra), len(data.tobytes())) + desc.tobytes() + extra \
+        + data.tobytes()
 
 
 BAD_TAG = struct.pack('<cchii', b'S', b'6', 7, -9806, -9810)   # the tag that sends ObsPy into an endless loop
@@ -51,6 +52,23 @@ class LegacyDMXTests(unittest.TestCase):
             self.assertEqual(a.data.dtype, b.data.dtype); np.testing.assert_array_equal(a.data, b.data)
             self.assertEqual(dict(a.stats.dmx.descripttrace), dict(b.stats.dmx.descripttrace))
             self.assertFalse(hasattr(a.stats, 'dmx_recovery'))
+
+    def test_96_byte_descriptor(self):
+        # Montserrat ASN 1996-97 files: 64-byte descriptor + 32 reserved bytes
+        extra = b'\x00' * 32
+        p = self.write(stationcomp('AAAZ') + record('AAAZ', extra=extra) + record('BBBZ', [5, 6, 7], extra=extra))
+        st, report = read_dmx(p)
+        self.assertFalse(report['partial'])
+        self.assertEqual([t.stats.station for t in st], ['AAAZ', 'BBBZ'])
+        np.testing.assert_array_equal(st[1].data, [5, 6, 7])
+        self.assertEqual(st[0].stats.sampling_rate, 100); self.assertEqual(st[0].stats.starttime, T0)
+        self.assertEqual(st[0].stats.dmx.descriptor_extra, extra)
+
+    def test_other_descriptor_sizes_still_rejected(self):
+        p = self.write(record('AAAZ') + record('BBBZ', extra=b'\x00' * 16))
+        with self.assertRaises(DMXDefectError) as cm:
+            read_dmx(p)
+        self.assertIn('unexpected trace descriptor size', cm.exception.report['stop_reason'])
 
     def test_zero_sample_trace_is_not_a_defect(self):
         st, report = read_dmx(self.write(record('AAAZ') + record('CAVZ', []) + record('BBBZ')))
