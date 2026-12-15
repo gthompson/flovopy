@@ -79,3 +79,11 @@ Frequency diagnostics do not determine the onset. Band-limited PSD centroid/dive
 ## Validation
 
 Tests cover distinct-station association, weak late channels, earlier rises, transients, initial padding/contamination, guard conflicts, single-station policy, shorter references, sample-rate rounding, timing offsets, input preservation, support intervals, optional diagnostics and VDAP equivalence. These verify mechanics; they do not measure onset accuracy for a scientific dataset. Review a stratified labelled sample, reserve a holdout set, and evaluate noise contamination and unresolved rates before automatically using windows for SNR or spectral comparisons.
+
+### Standalone frequency measurements
+
+Existing calls to `hilbert_diagnostic(x, fs, cfg)` and pretrigger detection
+remain unchanged. For independent sample diagnostics or a moving spectral
+and Hilbert track, see [Frequency analysis](frequency.md). The historical
+rolling median may use valid neighbours across a masked centre within one
+finite run. Standalone smoothing splits at every invalid centre.
