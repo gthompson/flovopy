@@ -192,7 +192,7 @@ async def upload(
     results = await client.dropoff.put_objects(
         objects=[(str(p), k) for p, k in items], category=category, progress_cb=progress)
     if summary_prefix:
-        summary = await client.dropoff.get_summary(prefix=summary_prefix)
+        summary = await client.dropoff.get_summary(category=category, prefix=summary_prefix)
         for item in summary.status_counts:
             print(f"  {item.status}: {item.count}")
     return results
