@@ -331,13 +331,21 @@ def frequency_track(
     right = max(0, int(np.floor((last - offset) * fs + 0.5)) + 1)
     x = _array(tr.data[left:right])
     origin = offset + left / fs
-    times = origin + np.arange(len(x)) / fs
+
+    def bounds(begin, finish, midpoint=0.0):
+        # Snap floating point roundoff at grid boundaries before ceiling.
+        def position(time):
+            sample = (time - origin) * fs - midpoint
+            return max(0, int(np.ceil(sample - 1e-8)))
+
+        return position(begin), position(finish)
+
     ref_s = 5.0
     source = "none"
     pn = None
     if noise is not None:
         source = "interval"
-        a, b = times.searchsorted(noise)
+        a, b = bounds(*noise)
         pn = _density(x[a:b], fs, n)
         if noise[0] <= start:
             ref_s = max(ref_s, noise[1] - noise[0])
@@ -362,7 +370,6 @@ def frequency_track(
         values, weights, negative = _if_arrays(
             x, fs, (lo, hi), filter_mode, cfg, if_policy
         )
-        mids = origin + (np.arange(len(x)) + 0.5) / fs
 
     metrics = ["centroid_hz", "dominant_hz", "snr_power", "snr_excess"]
     if hilbert:
@@ -380,7 +387,7 @@ def frequency_track(
     ):
         w = start + index * step_s
         stop = w + win_s
-        a, b = times.searchsorted([w, stop])
+        a, b = bounds(w, stop)
         block = x[a:b]
         expected = max(1, round(win_s * fs))
         available = np.isfinite(block).sum()
@@ -418,7 +425,7 @@ def frequency_track(
                 else:
                     flags.append("no_power")
         if hilbert:
-            i, j = mids.searchsorted([w, stop])
+            i, j = bounds(w, stop, 0.5)
             valid = np.isfinite(values[i:j])
             v = values[i:j][valid]
             neg = negative[i:j]
