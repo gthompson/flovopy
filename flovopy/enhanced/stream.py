@@ -38,6 +38,23 @@ class EnhancedStream(Stream):
             super().__init__()
         self.station_metrics: pd.DataFrame | None = None
 
+    def frequency_track(self, *, band, **kwargs):
+        """Return one frame per trace, keyed by (position, SEED ID).
+
+        Incompatible traces have an empty frame with an error in attrs.
+        """
+        from flovopy.processing.frequency import IncompatibleBandError, frequency_track
+
+        tracks = {}
+        for index, trace in enumerate(self):
+            try:
+                frame = frequency_track(trace, band=band, **kwargs)
+            except IncompatibleBandError as exc:
+                frame = pd.DataFrame()
+                frame.attrs.update(error=str(exc), band=tuple(band), fs=trace.stats.sampling_rate)
+            tracks[index, trace.id] = frame
+        return tracks
+
     # ---------------- convenience: metric container + type helpers ----------------
     @staticmethod
     def _ensure_metrics(tr: Trace) -> dict:
