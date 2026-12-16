@@ -483,6 +483,17 @@ def _geom_spreading(model: str, R: Number, f_peak: float, c_earth: float) -> Opt
         return None
 
 
+# SEED instrument codes (2nd channel letter) of ground-motion sensors: H high-gain seismometer,
+# L low-gain seismometer, N accelerometer, P geophone (e.g. SmartSolo DPZ). Pressure sensors
+# (infrasound, D) and others keep body-wave 1/d spreading.
+SEISMIC_INSTRUMENT_CODES = frozenset("HLNP")
+
+
+def _is_seismic_chan(chan: str | None) -> bool:
+    """True if `chan`'s instrument code (2nd letter) is a ground-motion sensor."""
+    return bool(chan) and len(chan) >= 2 and chan[1].upper() in SEISMIC_INSTRUMENT_CODES
+
+
 def geom_spread_amp(
     dist_km: np.ndarray,
     *,
@@ -494,12 +505,12 @@ def geom_spread_amp(
 ) -> np.ndarray:
     """
     Amplitude geometric-spreading factor g_amp:
-      - Surface waves (on seismic channels '*H*'): g_amp = sqrt( d_km * (v/f) )
+      - Surface waves (seismic channels '?H?', '?L?', '?N?', '?P?'): g_amp = sqrt( d_km * (v/f) )
       - Otherwise:                                g_amp = d_km
     Preserves NaNs (masked nodes).
     """
     d = _as_dtype(dist_km, out_dtype)
-    if surface_waves and chan and len(chan) >= 2 and chan[1] == "H" and wavespeed_kms > 0 and peakf_hz > 0:
+    if surface_waves and _is_seismic_chan(chan) and wavespeed_kms > 0 and peakf_hz > 0:
         lam_km = wavespeed_kms / float(peakf_hz)
         out = np.sqrt(np.clip(d, 0.0, None) * lam_km, dtype=d.dtype)
     else:
@@ -534,7 +545,7 @@ def geom_spread_energy(
                                      If you want legacy behavior, use geom_spread_energy_legacy below.)
     """
     d = _as_dtype(dist_km, out_dtype)
-    if surface_waves and chan and len(chan) >= 2 and chan[1] == "H" and wavespeed_kms > 0 and peakf_hz > 0:
+    if surface_waves and _is_seismic_chan(chan) and wavespeed_kms > 0 and peakf_hz > 0:
         lam_km = wavespeed_kms / float(peakf_hz)
         out = np.clip(d, 0.0, None) * lam_km               # (sqrt(d*lam))^2
     else:
