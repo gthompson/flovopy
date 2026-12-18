@@ -63,6 +63,8 @@ import numpy as np
 
 HEADER_BYTES = 1024
 BLOCK_HEADER_BYTES = 64
+# unwritten parts of a file: ASCII 'llll' or zero bytes (read as int32)
+FILL_VALUES = {0x6C6C6C6C, 0}
 
 # any block-header timestamp, separators free ('12:51:00.040 01/07/97', '12 51  0.040 01 07 97')
 _ANCHOR = re.compile(rb'[ \d]\d[: ][ \d]\d[: ][ \d]\d\.\d{3} [ \d]\d[/ ][ \d]\d[/ ]\d\d')
@@ -145,13 +147,16 @@ def parse_block_header(b: bytes):
     return t0, t, status
 
 
-def _block_offsets(raw, off0, rl, nblock):
+def _block_offsets(raw, off0, rl, nblock, chan_bytes=None):
     """Byte offsets of the complete data blocks, and the pieces that do not fit.
 
     Normally block k is at off0 + k*rl.  When that grid breaks (bytes lost, or
     blocks of another length), block timestamps found in the bytes are used as
     anchors; between anchors whole blocks are kept and a shorter remainder is
-    dropped (and reported with its size)."""
+    dropped (and reported with its size).  A span that is exactly one block of
+    another channel count (64 + chan_bytes*m bytes, e.g. a 21-channel block in an
+    18-channel file) is dropped whole: reading it with this file's layout would
+    scramble the channels."""
     n_avail = max(0, (len(raw) - off0) // rl)
     grid = [off0 + k * rl for k in range(min(nblock, n_avail))]
     anchors = sorted(m.start() for m in _ANCHOR.finditer(raw, off0))
@@ -165,6 +170,11 @@ def _block_offsets(raw, off0, rl, nblock):
     if anchors[0] > off0:
         pts = [off0] + pts
     for a, b in zip(pts[:-1], pts[1:]):
+        span = b - a
+        if (chan_bytes and b != len(raw) and span != rl and span > BLOCK_HEADER_BYTES
+                and (span - BLOCK_HEADER_BYTES) % chan_bytes == 0 and a in aset):
+            dropped.append(span)           # one foreign block of another channel count
+            continue
         o = a
         while o + rl <= b and len(offs) < nblock:
             offs.append(o)
@@ -172,6 +182,21 @@ def _block_offsets(raw, off0, rl, nblock):
         if o < b and b != len(raw):
             dropped.append(b - o)
     return offs, dropped
+
+
+
+def _clock_t0(c):
+    """Start time from block stamps already counted back to one block: the most
+    common value (ties: the one nearest the median).  Robust to +-1 s jitter and
+    never a half-second average of two stamps."""
+    import collections
+    ref = c[0]
+    v = [round((x - ref).total_seconds(), 3) for x in c]
+    cnt = collections.Counter(v)
+    top = max(cnt.values())
+    med = float(np.median(v))
+    best = min((x for x, k in cnt.items() if k == top), key=lambda x: (abs(x - med), x))
+    return ref + dt.timedelta(seconds=best)
 
 
 @dataclass
@@ -188,6 +213,7 @@ class SeislogFile:
     offsets: list
     nblock_expected: int
     dropped_piece_sizes: dict = field(default_factory=dict)
+    fill_blocks: list = field(default_factory=list)
     trailing_bytes: int = 0
     year_correction: int = 0
     untimed_blocks: list = field(default_factory=list)
@@ -309,16 +335,27 @@ class SeislogFile:
         return list(zip(cuts, cuts[1:] + [len(r)]))
 
     # -- output ------------------------------------------------------------
-    def to_stream(self, sampling_rate='blocks', mode='physical', network='', location='', drop_untimed=False):
+    def to_stream(self, sampling_rate='blocks', mode='physical', network='', location='', drop_untimed=False,
+                  anchor='auto'):
         """Return an obspy Stream, one trace per channel and segment.
 
         sampling_rate: 'blocks' (samples per block / median block step; 75.0 for
             the MVO DSN), 'header' (1/header delta, as os9sei writes it), 'qnxsei'
             (qnxsei's estimate) or a number.
-        mode: 'physical' -- header start time; a new trace (timed from its first
-            block stamp) only where bytes are missing.  'blocks' -- also split where
+        mode: 'physical' -- one trace per run of blocks contiguous in the file
+            (a new trace only where bytes are missing), timed per ``anchor``.
+            'blocks' -- also split where
             the block clock jumps, each trace timed from its block stamps.  'header'
             -- one trace from the header time (refused if bytes are missing).
+        anchor (mode='physical'): 'clock' -- each run from the most common of its
+            readable block stamps (counted back to its first block); robust to
+            jitter.  'header' -- first run from the main header, as os9sei and
+            qnxsei do.  'auto' (default) -- 'clock', but 'header' when the block
+            clock drifts (``timing()`` class drift) or has no stamps, or when the
+            clock time is > 30 days from the header.  On the MVO DSN 'clock'
+            joins consecutive files with no gap, while ~10% of main headers are
+            off by a whole second.  The first run's clock-minus-header offset is
+            left in ``self.anchor_shift_s``.
         drop_untimed: a run of blocks after missing bytes with no readable stamp
             cannot be placed in time; drop it (listed in ``self.untimed_blocks``)
             instead of raising.
@@ -330,6 +367,11 @@ class SeislogFile:
         from obspy import Stream, Trace, UTCDateTime
         fs = self._rate(sampling_rate)
         self.untimed_blocks = []
+        self.anchor_shift_s = 0.0
+        if anchor == 'auto':
+            anchor = 'header' if self.timing()['clock_class'] in ('drift', 'no_times') else 'clock'
+        if anchor not in ('clock', 'header'):
+            raise ValueError(f'unknown anchor {anchor!r}')
         spb = self.samples_per_block
         n = self.nblock
         ts = self.block_times
@@ -345,10 +387,29 @@ class SeislogFile:
                 ranges = self.block_segments()
             segs = []
             for a, b in ranges:
-                if a == 0 and mode == 'physical':
+                if mode == 'physical' and anchor == 'clock':
+                    sec = spb / fs
+                    hdr_t = self.header['starttime'] + dt.timedelta(seconds=a * sec)
+                    c = [(ts[j] - dt.timedelta(seconds=(j - a) * sec)) for j in range(a, b) if ts[j] is not None]
+                    t0 = None
+                    if c:
+                        ref = c[0]
+                        t0 = _clock_t0(c)
+                        if abs((t0 - hdr_t).total_seconds()) > 30 * 86400:
+                            t0 = None
+                    if t0 is None and a == 0:
+                        t0 = hdr_t
+                    if t0 is None:
+                        if drop_untimed:
+                            self.untimed_blocks += list(range(a, b))
+                            continue
+                        raise SeislogError(f'no usable timestamp in blocks {a}-{b - 1} after a break')
+                    if a == 0:
+                        self.anchor_shift_s = round((t0 - hdr_t).total_seconds(), 3)
+                elif a == 0 and mode == 'physical':
                     t0 = self.header['starttime']
                 elif mode == 'blocks':
-                    # median over the run's readable stamps, each counted back to block a
+                    # most common of the run's readable stamps, each counted back to block a
                     sec = spb / fs
                     c = [(ts[j] - dt.timedelta(seconds=(j - a) * sec)) for j in range(a, b) if ts[j] is not None]
                     if not c:
@@ -357,7 +418,7 @@ class SeislogFile:
                             continue
                         raise SeislogError(f'no readable timestamp in blocks {a}-{b - 1}')
                     ref = c[0]
-                    t0 = ref + dt.timedelta(seconds=float(np.median([(x - ref).total_seconds() for x in c])))
+                    t0 = _clock_t0(c)
                 else:
                     # first readable stamp in the segment, counted back to its first block
                     j = next((j for j in range(a, b) if ts[j] is not None), None)
@@ -401,22 +462,40 @@ class SeislogFile:
         raise ValueError(f'unknown sampling_rate {sampling_rate!r}')
 
 
-def _clean_residuals(r, min_run=31):
+def _clean_residuals(r, min_run=31, big_step=30.0):
     """Remove timestamp jitter, spikes and short stalls: the cleaned residual is
     a running median over ``min_run`` blocks (NaN-aware), which follows real
     steps and slow drift but ignores excursions shorter than about half the
-    window.  Returns (cleaned, n_blocks_that_differ_from_it)."""
+    window.  The residuals are first split where consecutive readable stamps
+    step by more than ``big_step`` seconds and the level (median of the 3
+    stamps either side) changes as much (never jitter), so a short run at a
+    file's start or end before a big jump (e.g. 5 live blocks, then a stale
+    buffer) is kept.  Returns (cleaned, n_blocks_that_differ_from_it)."""
     n = len(r)
     if n == 0 or np.all(np.isnan(r)):
         return r.copy(), 0
+    ok = np.flatnonzero(~np.isnan(r))
+    cuts = [0]
+    for i in range(1, len(ok)):
+        if abs(r[ok[i]] - r[ok[i - 1]]) > big_step:
+            # a real step changes the level: median of the next 3 readable stamps vs
+            # median of the previous 3.  A one-block spike, and its return, do not.
+            if abs(np.median(r[ok[i:i + 3]]) - np.median(r[ok[max(0, i - 3):i]])) > big_step:
+                cuts.append(int(ok[i]))
+    cuts.append(n)
+    c = np.empty(n)
     h = min_run // 2
-    pad = np.concatenate([np.full(h, np.nan), r, np.full(h, np.nan)])
-    win = np.lib.stride_tricks.sliding_window_view(pad, 2 * h + 1)
-    with np.errstate(all='ignore'):
-        import warnings
+    import warnings
+    for a, b in zip(cuts[:-1], cuts[1:]):
+        x = r[a:b]
+        if np.all(np.isnan(x)):
+            c[a:b] = np.nan
+            continue
+        pad = np.concatenate([np.full(h, np.nan), x, np.full(h, np.nan)])
+        win = np.lib.stride_tricks.sliding_window_view(pad, 2 * h + 1)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', RuntimeWarning)
-            c = np.nanmedian(win, axis=1)
+            c[a:b] = np.nanmedian(win, axis=1)
     # fill any all-NaN windows from the nearest value
     if np.isnan(c).any():
         idx = np.flatnonzero(~np.isnan(c))
@@ -437,9 +516,9 @@ def read_seislog(path, variant='auto', year_map=None) -> SeislogFile:
     """Decode a SEISLOG file.
 
     variant: 'os9', 'qnx' or 'auto' (QNX if the header's column 897 is '2').
-    year_map: optional {stamped_year: true_year} applied to the header and the
-        block stamps (e.g. :data:`MVO_Y2K_YEARS`); the change is recorded in
-        ``year_correction`` and never applied by default.
+    year_map: optional {stamped_year: true_year} applied to the header and,
+        separately, to each block stamp (e.g. :data:`MVO_Y2K_YEARS`); the header
+        change is recorded in ``year_correction``.  Never applied by default.
     """
     with open(path, 'rb') as fh:
         raw = fh.read()
@@ -466,15 +545,35 @@ def read_seislog(path, variant='auto', year_map=None) -> SeislogFile:
     spb = words // nch
     nblock = hd['nsamp'] * nch // words
     off0 = (1 + HEADER_BYTES // rl) * rl
-    offsets, dropped = _block_offsets(raw, off0, rl, nblock)
+    offsets, dropped = _block_offsets(raw, off0, rl, nblock, chan_bytes=(rl - BLOCK_HEADER_BYTES) // nch)
     dtype = np.dtype(f'{endian}i{bl}')
+    # fill: the recorder sometimes left the rest of a file unwritten, filled with
+    # ASCII 'l' (0x6C6C6C6C) or zero bytes.  A block with no readable stamp whose
+    # words all equal one fill value is dropped, and so is the block before it if
+    # that block's last frame is the same fill (it runs into the fill part-way).
+    # Dropped blocks are listed (as file block positions) in ``fill_blocks``.
+    def _words(o):
+        return np.frombuffer(raw, dtype=dtype, count=words, offset=o + BLOCK_HEADER_BYTES)
+    fill = set()
+    for k, o in enumerate(offsets):
+        w = _words(o)
+        if w.size and int(w[0]) in FILL_VALUES and np.all(w == w[0]) \
+                and parse_block_header(raw[o:o + BLOCK_HEADER_BYTES])[0] is None:
+            fill.add(k)
+    for k in sorted(fill):
+        if k > 0 and k - 1 not in fill and np.all(_words(offsets[k - 1])[-nch:] == _words(offsets[k])[0]):
+            fill.add(k - 1)
+    fill_pos = [(offsets[k] - off0) // rl for k in sorted(fill)]
+    offsets = [o for k, o in enumerate(offsets) if k not in fill]
     data = np.empty((nch, len(offsets) * spb), dtype=np.int32)
     times, texts, status = [], [], []
     for k, o in enumerate(offsets):
         t0, txt, cs = parse_block_header(raw[o:o + BLOCK_HEADER_BYTES])
-        if ycorr and t0 is not None and t0.year + ycorr == hd['year']:
+        # each stamp is mapped on its own: some MVO files had only the header
+        # corrected after transfer, their block stamps still read 1993
+        if year_map and t0 is not None and t0.year in year_map:
             try:
-                t0 = t0.replace(year=t0.year + ycorr)
+                t0 = t0.replace(year=year_map[t0.year])
             except ValueError:
                 t0 = None
         times.append(t0)
@@ -486,7 +585,7 @@ def read_seislog(path, variant='auto', year_map=None) -> SeislogFile:
     return SeislogFile(path=str(path), variant=variant, header=hd, data=data, samples_per_block=spb,
                        block_times=times, block_text=texts, block_status=status, offsets=offsets,
                        nblock_expected=nblock, dropped_piece_sizes=dict(collections.Counter(dropped)),
-                       trailing_bytes=len(raw) - end, year_correction=ycorr)
+                       trailing_bytes=len(raw) - end, year_correction=ycorr, fill_blocks=fill_pos)
 
 
 def read_os9(path, **kw):

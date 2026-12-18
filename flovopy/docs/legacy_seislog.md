@@ -13,7 +13,7 @@ from flovopy.legacy.seislog import read_seislog, MVO_Y2K_YEARS
 f = read_seislog('9707_01_1251_00T.MVO_18_C')   # variant auto-detected (os9/qnx)
 f.header['starttime'], f.header['nchan'], f.samples_per_block
 f.timing()            # block-clock QC: clock_class, rate_from_blocks, rate_header, ...
-st = f.to_stream()    # ObsPy Stream, header start time, rate from the block clock
+st = f.to_stream()    # ObsPy Stream, timed and rated from the block clock
 ```
 
 `read_os9(path)` and `read_qnx(path)` go straight to a Stream.
@@ -40,8 +40,15 @@ st = f.to_stream()    # ObsPy Stream, header start time, rate from the block clo
 ## Timing
 
 Each block normally holds one second of data and carries its own timestamp. The
-reader keeps every block stamp, but times the data from the main header, as
-SEISAN does.
+reader keeps every block stamp.
+
+- **Start time:** by default (`anchor='auto'`) each trace is timed from the most
+  common of its block stamps, each counted back to the trace's first block. This
+  ignores ±1 s jitter. `anchor='header'` times the data from the main header
+  instead, as `os9sei`, `qnxsei` and SEISAN do. `'auto'` falls back to the header
+  when the block clock drifts, has no stamps, or the clock time is more than 30 days from the
+  header. The first trace's clock-minus-header offset is left in
+  `f.anchor_shift_s`.
 
 - **Sample rate:** by default it is samples per block ÷ the median step between
   block stamps (`sampling_rate='blocks'`). The alternatives are:
@@ -64,6 +71,23 @@ Block clocks are not always trustworthy. `SeislogFile.timing()['clock_class']` i
 | `partial_times` | some stamps unreadable |
 | `no_times` | no readable stamps |
 
+### Block-clock jumps need checking against other data
+
+`mode='blocks'` trusts the stamps of every segment. On the MVO DSN a jump had
+several causes, and only some of them mean the stamps are right:
+- **Stale buffer:** blocks left over from an earlier recording, with their true stamps.
+  They equal that recording, so they can be checked against it.
+- **Date glitch:** the date field flips by whole days while the time of day carries on.
+- **Clock reset:** after a restart, stamps jump to a wrong time and the data are live.
+  At the stamped time they conflict with what was really recorded.
+
+A file reader can't tell these apart by itself. The MontserratSDS project's
+`verify_splices.py` checks each segment against the rest of the archive and keeps the
+stamps only where the data prove them.
+
+Fill: the recorder sometimes left the end of a file unwritten, filled with ASCII `l`
+(0x6C6C6C6C) or zero bytes. Such blocks are dropped and listed in `fill_blocks`.
+
 ## Damaged files
 
 If the block grid breaks (bytes lost mid-file, blocks of another channel count,
@@ -79,6 +103,10 @@ truncation), the reader re-synchronises on block timestamps found in the bytes.
 - **Sample rate:** the header interval is 0.0133 s (75.19 Hz), but every block holds
   75 samples per second of the recorder clock, so the true rate is **75.00 Hz**. The
   reader's default `sampling_rate='blocks'` gives 75.0.
+- **Header times:** about 10% of DSN main headers are off by a whole second
+  (mostly 2000–2001) while the block clock is right. Timed from the block clock,
+  consecutive files join with no gap; timed from the header, they overlap or
+  leave a 1 s gap. SEISAN conversions inherit the header error.
 - **Y2K:** OS9 was not Y2K-safe. BGS put a box in the MVO Operations Room that
   subtracted exactly 8 years from the GPS time code, so OS9 stamped 2000 as 1992 and
   2001 as 1993; the 8 years were normally added back after transfer. For files still
