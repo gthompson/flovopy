@@ -1,6 +1,6 @@
 # SEISLOG (OS9 and QNX) event files
 
-`flovopy.legacy.seislog` reads the raw event files written by SEISLOG acquisition
+`flovopy.seisanio.seislog` reads the raw event files written by SEISLOG acquisition
 systems on OS9 (VME) and QNX computers. Before now these could only be read by
 converting them with SEISAN's `os9sei` / `qnxsei`. The format comes from those two
 programs and was checked on the original Montserrat Volcano Observatory (MVO)
@@ -8,7 +8,7 @@ digital-network (DSN) files, October 1996 – February 2001. On every file compa
 the reader returns exactly the samples in the SEISAN conversion.
 
 ```python
-from flovopy.legacy.seislog import read_seislog, MVO_Y2K_YEARS
+from flovopy.seisanio.seislog import read_seislog, MVO_Y2K_YEARS
 
 f = read_seislog('9707_01_1251_00T.MVO_18_C')   # variant auto-detected (os9/qnx)
 f.header['starttime'], f.header['nchan'], f.samples_per_block
@@ -17,6 +17,41 @@ st = f.to_stream()    # ObsPy Stream, timed and rated from the block clock
 ```
 
 `read_os9(path)` and `read_qnx(path)` go straight to a Stream.
+
+The module used to be `flovopy.legacy.seislog`. That name (and
+`flovopy.legacy.seislog.core`) still works and gives the same objects.
+
+## Converting to SEISAN (MiniSEED)
+
+`seislog_to_wavfile` does what `os9sei`/`qnxsei` do, but writes MiniSEED with a
+SEISAN name (`yyyy-mm-dd-hhmm-ssM.DBSTR_nnn`, in `YYYY/MM` folders) through
+`flovopy.seisanio.utils.helpers.write_wavfile`:
+
+```python
+from flovopy.seisanio.seislog import seislog_to_wavfile, MVO_Y2K_YEARS, mvo_dsn_seed_id
+
+r = seislog_to_wavfile('9707_01_1251_00T.MVO_18_C', 'WAV', 'MVO',
+                       year_map=MVO_Y2K_YEARS, seed_id=mvo_dsn_seed_id, network='MV')
+r['path'], r['notes'], r['unmapped']
+```
+
+- **Timing:** the reader's default (block clock). If the block clock is more than
+  `max_anchor_shift_s` (60 s) from the main header, the header time is used, so
+  the file name matches the source. `as_os9sei=True` uses the header rate and time,
+  as SEISAN does. Blocks that cannot be placed in time are dropped.
+- **Channel ids:** `seed_id(station, component)` returns a SEED id or `None`. A
+  channel without one keeps its SEISLOG code, cut to 3 characters, and is listed
+  in `r['unmapped']`.
+- **Segments:** a channel recorded in several segments is written unmerged (gaps
+  and overlaps kept). The file is then named from the header time and the number
+  of distinct channels.
+- **Encoding:** Steim2, or INT32 when Steim2 cannot hold the sample differences
+  (over 30 bits, e.g. stale blocks next to live data). The samples are the same.
+- An existing file is kept (`skip_existing=True`). `r['notes']` says which of the
+  cases above applied.
+
+The MVO DSN 1996–1999 originals from the 2004 Roxio DVD backup were converted this
+way (about 44,000 files).
 
 ## Format
 

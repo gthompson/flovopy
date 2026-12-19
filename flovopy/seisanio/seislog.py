@@ -50,6 +50,10 @@ new trace only where bytes are missing from the file.
 The reader never changes values.  Damaged files (bytes lost mid-file, blocks
 of a different channel count, truncation) are re-synchronised on the block
 timestamps; whatever cannot be placed is reported, not guessed.
+
+:func:`seislog_to_wavfile` converts one file to a SEISAN-named MiniSEED file,
+as ``os9sei``/``qnxsei`` convert to SEISAN format.  Formerly
+``flovopy.legacy.seislog``, which still re-exports this module.
 """
 from __future__ import annotations
 
@@ -633,3 +637,80 @@ def mvo_dsn_seed_id(station, component, network='MV'):
     if not s or s in ('DUMM', 'TEST') or component not in MVO_DSN_CHANNELS:
         return None
     return f'{network}.{s}..{MVO_DSN_CHANNELS[component]}'
+
+
+def seislog_to_wavfile(path, out_root, dbstring, *, year_map=None, seed_id=None, network='',
+                       as_os9sei=False, max_anchor_shift_s=60.0, skip_existing=True,
+                       year_month_dirs=True):
+    """Convert one SEISLOG file to a SEISAN-named MiniSEED file (``...M.DBSTR_nnn``).
+
+    The flovopy equivalent of ``os9sei``/``qnxsei``, writing through
+    :func:`flovopy.seisanio.utils.helpers.write_wavfile`.  Proven on ~44,000 MVO
+    DSN files with ``year_map=MVO_Y2K_YEARS, seed_id=mvo_dsn_seed_id,
+    network='MV', dbstring='MVO'``.
+
+    Timing is the reader's default (block clock), unless ``as_os9sei`` (header
+    rate and time, as SEISAN does).  If the block clock is more than
+    ``max_anchor_shift_s`` from the main header (a clock jump or stale buffer),
+    the header time is used so the file name matches the source.  Untimed runs
+    of blocks are dropped.
+
+    seed_id: optional ``f(station, component) -> 'NET.STA.LOC.CHA' or None``.  A
+        channel it cannot map (or every channel, without one) keeps its SEISLOG
+        code, cut to the 3 characters MiniSEED allows, and is listed in
+        ``unmapped``.
+
+    A channel recorded in several segments (bytes missing, stale blocks) is
+    written unmerged, gaps and overlaps kept, and the file is named from the
+    header time and the number of distinct channels.  If Steim2 cannot encode
+    the data (differences over 30 bits), it is written as INT32; the samples
+    are the same.
+
+    Returns a dict: ``path`` (written or existing file; None if no data),
+    ``seislog`` (the :class:`SeislogFile`), ``stream`` (what was written),
+    ``unmapped`` (sorted ``'STA:COMP'`` list) and ``notes`` (list of strings).
+    """
+    from flovopy.seisanio.utils.helpers import write_wavfile
+
+    f = read_seislog(path, year_map=year_map)
+    notes = []
+    kw = dict(sampling_rate='header', anchor='header') if as_os9sei else {}
+    st = f.to_stream(network=network, drop_untimed=True, **kw)
+    shift = getattr(f, 'anchor_shift_s', 0.0) or 0.0
+    if not as_os9sei and abs(shift) > max_anchor_shift_s:
+        st = f.to_stream(network=network, drop_untimed=True, anchor='header')
+        notes.append('block clock %+.0f s from header; header time used' % shift)
+    unmapped = []
+    for tr in st:
+        comp = tr.stats.seislog['component']
+        sid = seed_id(tr.stats.station, comp) if seed_id else None
+        if sid:
+            tr.id = sid
+        else:
+            code = comp.replace(' ', '')
+            if len(code) > 3:
+                tr.stats.channel = code[:3]
+            unmapped.append('%s:%s' % (tr.stats.station, comp))
+    st.traces = [tr for tr in st if tr.stats.npts > 0]
+    out = dict(path=None, seislog=f, stream=st, unmapped=sorted(set(unmapped)), notes=notes)
+    if not st:
+        notes.append('no data')
+        return out
+
+    wkw = dict(skip_existing=skip_existing, year_month_dirs=year_month_dirs)
+    ids = [tr.id for tr in st]
+    nid = len(set(ids))
+    if len(ids) != nid:
+        t = f.header['starttime']
+        wkw.update(merge_traces=False, align_traces=False, numchans=nid,
+                   basename='%s-%02dM.%s_%03d' % (t.strftime('%Y-%m-%d-%H%M'), t.second,
+                                                  str(dbstring).ljust(5, '_'), nid))
+        notes.append('%d segments for %d channels, written unmerged' % (len(ids), nid))
+    try:
+        out['path'] = write_wavfile(st, out_root, dbstring, **wkw)
+    except OSError:
+        # a failed Steim2 write may leave a partial file: overwrite it
+        wkw['skip_existing'] = False
+        out['path'] = write_wavfile(st, out_root, dbstring, write_kwargs=dict(encoding='INT32'), **wkw)
+        notes.append('INT32 encoding (Steim2 could not encode it)')
+    return out

@@ -1,17 +1,18 @@
-"""SEISLOG event files from OS9 (VME) and QNX acquisition computers.
+"""Moved to :mod:`flovopy.seisanio.seislog`; this name re-exports it unchanged.
 
-- read_seislog: decode a file into a :class:`SeislogFile` (data, main header, every
-  block's own timestamp, damage report); ``.timing()`` classifies the block clock,
-  ``.to_stream()`` returns an ObsPy Stream
-- read_os9 / read_qnx: straight to a Stream
-- MVO_Y2K_YEARS, mvo_dsn_seed_id: Montserrat-specific helpers (opt-in)
-
-See docs/legacy_seislog.md.
+SEISLOG is the format SEISAN's ``os9sei``/``qnxsei`` convert from, so the reader
+now lives in seisanio, next to the SEISAN writer.  ``flovopy.legacy.seislog`` and
+``flovopy.legacy.seislog.core`` keep working.  See docs/seisanio_seislog.md.
 """
-from .core import (MVO_DSN_CHANNELS, MVO_Y2K_YEARS, SeislogError, SeislogFile, is_seislog,
-                   mvo_dsn_seed_id, parse_block_header, read_header, read_os9, read_qnx,
-                   read_seislog)
+import sys
+
+from flovopy.seisanio import seislog as core
+from flovopy.seisanio.seislog import (MVO_DSN_CHANNELS, MVO_Y2K_YEARS, SeislogError, SeislogFile,
+                                      is_seislog, mvo_dsn_seed_id, parse_block_header, read_header,
+                                      read_os9, read_qnx, read_seislog, seislog_to_wavfile)
+
+sys.modules[__name__ + '.core'] = core
 
 __all__ = ['MVO_DSN_CHANNELS', 'MVO_Y2K_YEARS', 'SeislogError', 'SeislogFile', 'is_seislog',
            'mvo_dsn_seed_id', 'parse_block_header', 'read_header', 'read_os9', 'read_qnx',
-           'read_seislog']
+           'read_seislog', 'seislog_to_wavfile']
