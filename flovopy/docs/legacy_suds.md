@@ -11,6 +11,23 @@ All public names are importable from `flovopy.legacy.suds`. HYPO71, STATION0.HYP
 
 The old modules `flovopy.core.vdap`, `flovopy.core.winsuds` and `flovopy.core.dmx_recovery` remain as aliases that emit a `FutureWarning` naming the new location; function names did not change.
 
+## Any file: `read_suds` and `read_suds_file`
+
+```python
+from flovopy.legacy.suds import read_suds, read_suds_file, detect_format
+st, report = read_suds('910613A1.WVA')            # raw samples, as the format's own reader returns them
+st = read_suds_file('910613A1.WVA', defaultnet='XB')   # with the VDAP fixes (network, 2048 offset)
+detect_format('910613A1.WVA')                     # 'dmx', 'mux' or 'wva'
+```
+
+| format | usual extension | recognised by | reader |
+|---|---|---|---|
+| `dmx` | `.DMX` | first waveform structure is a trace descriptor (id 7) | `read_dmx` |
+| `mux` | `.WVM`, `.WVI`, `.WVZ` | first waveform structure is MUXDATA (id 6) | `read_mux` |
+| `wva` | `.WVA` | fixed header starting `ff 00` | `read_wva` |
+
+The contents decide; the extension is used only when they do not say (for example, no waveform structure, or damage before the first one). `report` has `format`, `format_basis` and `extension_mismatch`. A file identified by neither raises `UnknownFormatError`. `mode` is passed on; for WVA files `resync` acts as `prefix`. `read_suds_file` can be the `reader=` of `convert_dmx_to_seisan`, with `pattern=` or `files=` naming the files.
+
 ## DMX reader
 
 `read_dmx(path, mode=..., guard_last_trace=True, ascii_file=None, station=None)` reads a demultiplexed PC-SUDS file and returns `(Stream, report)`. It replaces direct use of ObsPy's DMX reader, which has two failure modes on real archives:
@@ -67,6 +84,22 @@ Layout: STATIONCOMP structures (id 5, 76 bytes) list the channels in order (netw
 - Unlike DEMUX.EXE, no TIMECORRECTION structures are applied.
 - `infer_timing=True` (opt-in) recovers blocks whose header start was overwritten (from the sync byte up to the first 22 bytes, i.e. tag, network and low begintime bytes). A block is accepted only at exactly the expected file position, with its last 20 header bytes (loctime .. blocksize) identical to the previous block's, and followed by a valid structure, another such block or end of file. Its begintime is the previous block's end time, unless the stored begintime is still within half a sample of it. Inferred blocks become separate traces with `stats.mux.timing_inferred = True` and are listed in `report['inferred_blocks']`. In the INETER archive it accepts 115 blocks in 6 events (their stored begintimes are garbage), but every one of those blocks also holds out-of-range samples, so none survives `sample_range=(0, 4095)`: there, the header damage came with data damage.
 - `sample_range=(lo, hi)` (opt-in) rejects a block with any sample outside the range, e.g. `(0, 4095)` for 12-bit offset-binary data. In the INETER archive it removed garbage blocks with valid headers from 5 damaged events.
+
+## WVA reader (not SUDS): `flovopy.legacy.suds.wva`
+
+`read_wva(path, mode='strict'|'prefix', keep_unused=False)` reads the older multiplexed event files (`.WVA`) of the VDAP acquisition PC and returns `(Stream, report)`. `is_wva(path)` checks the header. `read_mux` cannot read these files, because they have no SUDS structure tags:
+
+| | SUDS multiplexed (WVM/WVI/WVZ): `read_mux` | WVA: `read_wva` |
+|---|---|---|
+| Header | chain of tagged structures | fixed 1024 bytes, starting `ff 00` |
+| Time | in every data block | once per file |
+| Sample layout | blocks, channel after channel | the same, 512 samples per channel |
+| Damage | detected at any block; `resync` available | only a truncated file is detected |
+
+- The byte layout is in the module docstring. It was worked out from five Pinatubo files (13 June 1991, `910613A1`-`A5`), without a format description. For the nine named channels, `read_wva` equals `read_dmx` on the DMX files of the same names: ids, start times, rates, dtypes and samples.
+- Unused inputs (`XXXX`) are skipped, as in the DMX. `keep_unused=True` returns them with the channel number as location code.
+- `stats.wva` holds header values that include a second time, 10.6-14.8 s after the start in these files and probably the trigger time, and the PC's time-zone setting. The meaning of `trigger_time` and `trigger_flag` is inferred.
+- Times are as stored. The PC assumed its clock was on the zone in the header (US Pacific at Pinatubo), so they need the same clock corrections as the DMX times.
 
 ## IRIG time codes: `flovopy.legacy.suds.irig`
 

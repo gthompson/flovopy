@@ -91,8 +91,8 @@ def test_upload_passes_pairs_and_reports(tmp_path):
                 progress_cb(SimpleNamespace(key=key, complete=True))
             return [SimpleNamespace(key=k) for _, k in objects]
 
-        async def get_summary(self, prefix):
-            calls["prefix"] = prefix
+        async def get_summary(self, *, category=None, prefix=None):   # keyword-only, as in earthscope-sdk 1.11
+            calls["summary_category"], calls["prefix"] = category, prefix
             return SimpleNamespace(status_counts=[SimpleNamespace(status="RECEIVED", count=2)])
 
     items = [(tmp_path / "f1", "p/f1"), (tmp_path / "f2", "p/f2")]
@@ -101,6 +101,7 @@ def test_upload_passes_pairs_and_reports(tmp_path):
     assert [r.key for r in out] == ["p/f1", "p/f2"]
     assert calls["objects"] == [(str(tmp_path / "f1"), "p/f1"), (str(tmp_path / "f2"), "p/f2")]
     assert calls["category"] == "miniseed" and calls["prefix"] == "p/"
+    assert calls["summary_category"] == "miniseed"      # the SDK raises "No category provided" without it
 
 
 def test_validation_with_sdk(tmp_path, capsys):
