@@ -196,7 +196,8 @@ def plot_waveform_spectrograms(
 def plot_band_spectrograms(results, *, spectral_bands=None, broad_bands=None,
                           start=None, end=None, color_scale='individual', clim=None,
                           log_colors=False, cmap='viridis', title=None, figsize=None,
-                          outfile=None):
+                          outfile=None, trim_overlaps=False, skip_empty=False,
+                          time_label='Recorded calendar time (no clock correction)'):
     """IceWeb-style rows for precomputed, possibly overlapping band amplitudes.
 
     Select contiguous nonoverlapping spectral_bands for the Hz heatmap; overlapping
@@ -204,6 +205,11 @@ def plot_band_spectrograms(results, *, spectral_bands=None, broad_bands=None,
     scaling, dB conversion, interpolation or UTC assumption. start/end select
     [start, end) recorded labels. Missing records remain blank. Positive-only
     logarithmic color normalization changes display, not measurement units.
+
+    Records closer together than interval_seconds raise, unless trim_overlaps=True:
+    each cell then stops where its neighbour's begins, and lines break only at gaps
+    over 1.5 intervals. For records stamped a few seconds early or late. skip_empty
+    leaves out channels without records in the window.
     """
     from matplotlib.collections import PolyCollection
     from matplotlib.colors import LogNorm
@@ -238,7 +244,8 @@ def plot_band_spectrograms(results, *, spectral_bands=None, broad_bands=None,
         times=r.times[keep];values=r.values[:,keep]
         # Never let nominal support rectangles overwrite adjacent observations.
         duration=float(r.interval_seconds)
-        if len(times)>1 and (np.diff(times).astype('timedelta64[ns]').astype(float)/1e9 < duration-1e-9).any():
+        if skip_empty and not len(times): continue
+        if not trim_overlaps and len(times)>1 and (np.diff(times).astype('timedelta64[ns]').astype(float)/1e9 < duration-1e-9).any():
             raise ValueError('Display intervals overlap; choose a shorter support duration explicitly')
         prepared.append((r,indexes,bi,bounds,times,values))
     if not any(len(item[4]) for item in prepared): raise ValueError('No records in selected window')
@@ -260,19 +267,23 @@ def plot_band_spectrograms(results, *, spectral_bands=None, broad_bands=None,
     if color_scale=='shared':
         shared=norm_for(np.concatenate([v[ix,:].ravel() for _,ix,_,_,_,v in prepared]))
     with_broad=bool(broad_bands)
-    fig,axes=plt.subplots(len(results),2 if with_broad else 1,squeeze=False,
-        figsize=figsize or (14 if with_broad else 11,max(3,3*len(results))),sharex=True)
+    fig,axes=plt.subplots(len(prepared),2 if with_broad else 1,squeeze=False,
+        figsize=figsize or (14 if with_broad else 11,max(3,3*len(prepared))),sharex=True)
     for row,(r,indexes,bi,bounds,times,values) in enumerate(prepared):
         ax=axes[row,0];vertices=[];colors=[]
         duration=r.interval_seconds/86400
         shift={'start':0,'center':-.5,'end':-1}[r.time_anchor]*duration
-        xs=mdates.date2num(times)+shift
-        for j,x in enumerate(xs):
+        xs=mdates.date2num(times)+shift;ends=xs+duration
+        if trim_overlaps and len(xs)>1:
+            # An end label fixes the end of its cell; otherwise the start is kept.
+            if r.time_anchor=='end':xs=np.r_[xs[0],np.maximum(xs[1:],ends[:-1])]
+            else:ends=np.r_[np.minimum(ends[:-1],xs[1:]),ends[-1]]
+        for j,(x,x2) in enumerate(zip(xs,ends)):
             for k,index in enumerate(indexes):
                 value=values[index,j]
                 if not np.isfinite(value) or (log_colors and value<=0):continue
                 lo,hi=bounds[k]
-                vertices.append([(x,lo),(x+duration,lo),(x+duration,hi),(x,hi)]);colors.append(value)
+                vertices.append([(x,lo),(x2,lo),(x2,hi),(x,hi)]);colors.append(value)
         norm=shared if shared is not None else norm_for(values[indexes,:])
         collection=PolyCollection(vertices,array=np.asarray(colors),norm=norm,cmap=cmap,edgecolors='none')
         ax.add_collection(collection);ax.autoscale_view();ax.set_ylim(bounds[0,0],bounds[-1,1]);ax.xaxis_date()
@@ -284,7 +295,7 @@ def plot_band_spectrograms(results, *, spectral_bands=None, broad_bands=None,
             for index in bi:
                 tx=[];vy=[]
                 for j,t in enumerate(times):
-                    if j and (times[j]-times[j-1])/np.timedelta64(1,'s')>r.interval_seconds*1.01:
+                    if j and (times[j]-times[j-1])/np.timedelta64(1,'s')>r.interval_seconds*(1.5 if trim_overlaps else 1.01):
                         tx.append(t);vy.append(np.nan)
                     tx.append(t);vy.append(values[index,j])
                 lo,hi=r.band_limits_hz[index]
@@ -296,13 +307,14 @@ def plot_band_spectrograms(results, *, spectral_bands=None, broad_bands=None,
             locator=mdates.AutoDateLocator(minticks=3,maxticks=6)
             axis.xaxis.set_major_locator(locator)
             axis.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator))
-            axis.set_xlabel('Recorded calendar time (no clock correction)')
+            axis.set_xlabel(time_label)
     if start is not None and end is not None:axes[0,0].set_xlim(mdates.date2num(start),mdates.date2num(end))
     elif start is not None:axes[0,0].set_xlim(left=mdates.date2num(start))
     elif end is not None:axes[0,0].set_xlim(right=mdates.date2num(end))
-    fig.suptitle(title or 'SSAM band amplitudes — recorded calendar labels')
+    height=fig.get_figheight()
+    fig.suptitle(title or 'SSAM band amplitudes — recorded calendar labels',y=1-.1/height,va='top')
     fig._flovopy_band_axes=axes
-    fig.tight_layout()
+    fig.tight_layout(rect=(0,0,1,1-.35/height))
     if outfile is not None:fig.savefig(outfile,dpi=180)
     return fig
 
