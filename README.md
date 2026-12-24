@@ -36,9 +36,12 @@ flovopy/
 ├── analysis/             # Miscellaneous analysis tools
 ├── asl/                  # Amplitude-based source location (ASL)
 ├── core/                 # Core utilities: data pre-processing, robust data loading and saving, response removal, physics
+├── detectors/            # Rain, wind, machinery, thunder and lightning detectors on 10-s band-RMS features
 ├── dem/                  # DEM tools mostly for ASL on Montserrat
+├── features/             # Stage-1 10-s band-RMS and block statistics per SDS channel-day, and the feature store
 ├── enhanced/             # Enhanced versions of Trace, Stream, Event, Catalog, sdsclient, plus new EventRate class.
 ├── processing/           # Seismic Amplitude Measurement, classification, detection, spectrograms
+├── qc/                   # Channel health: dead, flat, railed, clipped, noisy, spikes, dropouts, DC and gain steps
 ├── sds/                  # SDS archive handling
 ├── seisanio/             # Seisan format support and waveform parsing
 ├── stationmetadata/      # Tools for building Inventory objects from NRL and local files for USF or MVO equipment
@@ -48,6 +51,16 @@ flovopy/
 ├── wrappers/             # Various wrappers designed for running FLOVOPY tools on archives
 tests/                    # Unit tests
 ```
+
+---
+
+## Signal detectors and channel QC over an SDS archive
+
+`flovopy-features` reduces each SDS channel-day to 10-s band-RMS features. `flovopy-flags` then runs channel-health
+tests (`flovopy.qc`) and environmental and cultural detectors (`flovopy.detectors`: rain, wind, machinery, thunder)
+and writes one table of flagged intervals. The methods come from the BelhamLahars and KSC rocket projects and
+are calibrated on Montserrat ground truth. See [docs/detectors.md](flovopy/docs/detectors.md) and
+[the Belham calibration](flovopy/docs/detectors_calibration_belham.md).
 
 ---
 
