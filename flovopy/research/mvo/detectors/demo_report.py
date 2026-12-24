@@ -21,6 +21,14 @@ DATA = os.environ.get("BELHAM_DATA", "/raid/data/Montserrat/BelhamLahars")
 BELHAM_REPO = os.environ.get("BELHAM_REPO", os.path.expanduser("~/Developer/BelhamLahars"))
 
 
+def md(df: pd.DataFrame, index: bool = True) -> str:
+    """A markdown table without the optional `tabulate` dependency."""
+    d = df.reset_index() if index else df
+    rows = [[str(c) for c in d.columns]] + [["" if pd.isna(v) else str(v) for v in r] for r in d.itertuples(index=False)]
+    out = ["| " + " | ".join(rows[0]) + " |", "|" + "---|" * len(rows[0])]
+    return "\n".join(out + ["| " + " | ".join(r) + " |" for r in rows[1:]])
+
+
 def main():
     fpath, out = sys.argv[1], sys.argv[2]
     F = pd.read_csv(fpath, parse_dates=["start", "end"])
@@ -31,7 +39,7 @@ def main():
          f"Flags file: `{fpath}` ({len(F)} intervals).", ""]
     F["minutes"] = (F.end - F.start).dt.total_seconds() / 60
     P = F.pivot_table(index="seed_id", columns="flag", values="minutes", aggfunc="sum").fillna(0).round(0)
-    L += ["## Minutes flagged per channel", "", P.astype(int).to_markdown(), ""]
+    L += ["## Minutes flagged per channel", "", md(P.astype(int)), ""]
 
     # rain against the disdrometer
     g = os.path.join(DATA, "disdrometer", "lpm_sgh_1min.csv")
@@ -69,14 +77,14 @@ def main():
     if len(mf):
         from flovopy.detectors.machinery import daily_summary
         S = daily_summary(mf)
-        L += ["## Machinery: per local day (UTC-4)", "", S.to_markdown(index=False), ""]
+        L += ["## Machinery: per local day (UTC-4)", "", md(S, index=False), ""]
         if os.path.exists(b):
             B = pd.read_csv(b, parse_dates=["day"])
             B = B[(B.day >= t0) & (B.day < t1) & (B.sta == "MTB4")]
             mine = S[S.seed_id == "MV.MTB4.00.HHZ"].set_index("day").minutes
             cmp_ = B.set_index("day")[["machine_min", "first_on", "last_off"]].join(mine.rename("flovopy_min"))
             L += ["BelhamLahars `machinery_detector.py` (MTB4, with clock corrections and rain flags) vs flovopy:", "",
-                  cmp_.fillna({"flovopy_min": 0}).to_markdown(), ""]
+                  md(cmp_.fillna({"flovopy_min": 0})), ""]
     # figure
     try:
         import matplotlib
