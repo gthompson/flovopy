@@ -6,6 +6,18 @@ class EnhancedTrace(Trace):
     def __init__(self, data=None, header=None, **kwargs):
         super().__init__(data=data, header=header, **kwargs)
 
+    def instantaneous_frequency(self, settings=None):
+        """Return sample midpoint diagnostics without changing this trace."""
+        from flovopy.processing.frequency import instantaneous_frequency
+
+        return instantaneous_frequency(self.data, self.stats.sampling_rate, settings)
+
+    def frequency_track(self, *, band, **kwargs):
+        """Return windowed frequency metrics for this trace."""
+        from flovopy.processing.frequency import frequency_track
+
+        return frequency_track(self, band=band, **kwargs)
+
     # convenience accessors
     @property
     def channel(self) -> str:
