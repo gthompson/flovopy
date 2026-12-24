@@ -57,6 +57,16 @@ def test_header_times_and_zone(tmp_path):
     assert w.pc_clock_start == UTCDateTime(START) + 0.778 - 7 * 3600
 
 
+@pytest.mark.parametrize('utc, hours', [
+    ('1991-04-07T09:59:59', 8), ('1991-04-07T10:00:00', 7),
+    ('1991-10-27T08:59:59', 7), ('1991-10-27T09:00:00', 8), ('1991-12-05T00:00:00', 8)])
+def test_pc_clock_follows_us_daylight_rule(tmp_path, utc, hours):
+    blob = bytearray(_file()[0])
+    struct.pack_into('<iHhh', blob, 532, int(UTCDateTime(utc).timestamp), 0, 480, 1)
+    w = read_wva(_write(tmp_path, bytes(blob)))[0][0].stats.wva
+    assert w.pc_clock_start == UTCDateTime(utc) - hours * 3600
+
+
 def test_unused_channels_have_distinct_ids(tmp_path):
     st, _ = read_wva(_write(tmp_path, _file()[0]), keep_unused=True)
     assert len({tr.id for tr in st}) == 16

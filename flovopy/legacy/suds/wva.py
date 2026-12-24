@@ -25,9 +25,12 @@ available. All values are little-endian::
           then 512 of channel 1, ...
 
 A ``timeb`` is epoch seconds (i4), milliseconds (u2), minutes west of Greenwich (i2)
-and a daylight-saving flag (i2). Epoch seconds were made from the PC's wall clock
-with that time zone, so they are UTC only if the PC clock was on that zone's time.
-At Pinatubo it was not. Times are returned as stored, like those of ``read_dmx``;
+and a daylight-saving flag (i2). The flag says that the zone observes daylight time,
+not that it was in force: it is also set in the Pinatubo files of November and
+December 1991. Epoch seconds were made from the PC's wall clock with that time zone,
+so they are UTC only if the PC clock was on that zone's time. At Pinatubo it was not.
+Pinatubo files before 26 May 1991 have zone and flag 0 although MDETECT did convert
+from California time, so ``pc_clock_start`` is 7 h too late for them. Times are returned as stored, like those of ``read_dmx``;
 ``stats.wva.pc_clock_start`` is the PC wall clock itself.
 """
 from __future__ import annotations
@@ -75,13 +78,24 @@ def is_wva(path):
         return _head(f.read(DATA_OFFSET)) is not None
 
 
+def _us_dst(standard):
+    """True if US daylight time (1987-2006 rule, as in the C library) was in force at
+    ``standard``, a time on the zone's standard clock."""
+    start = UTCDateTime(standard.year, 4, 1, 2)
+    start += (6 - start.weekday) % 7 * 86400            # first Sunday in April, 02:00
+    end = UTCDateTime(standard.year, 10, 31, 1)
+    end -= (end.weekday + 1) % 7 * 86400                # last Sunday in October, 01:00 standard
+    return start <= standard < end
+
+
 def _timeb(blob, offset):
     seconds, ms, zone, dst = _TIMEB.unpack_from(blob, offset)
     if seconds <= 0 or ms > 999 or abs(zone) > 14 * 60:
         return None
     time = UTCDateTime(ns=(seconds * 1000 + ms) * 1_000_000)
+    standard = time - zone * 60
     return {'time': time, 'timezone_minutes_west': zone, 'dst': bool(dst),
-            'pc_clock': time - zone * 60 + (3600 if dst else 0)}
+            'pc_clock': standard + (3600 if dst and _us_dst(standard) else 0)}
 
 
 def read_wva(path, *, mode='strict', keep_unused=False):
