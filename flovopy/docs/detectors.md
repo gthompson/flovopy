@@ -49,11 +49,17 @@ parameters; see the module docstring).
 ## Running it over an archive
 
 ```bash
-flovopy-features --sds /hal/data/SDS_MVO --out $STORE --start 2018-11-01 --end 2018-11-16 \
+flovopy-features --sds /raid/data/SDS_MVO --start 2018-11-01 --end 2018-11-16 \
                  --net MV --cha 'H[HD]?' --workers 8
-flovopy-flags --features $STORE --out $FLAGS --start 2018-11-01 --end 2018-11-16 --qc all --detectors all \
+flovopy-flags --features /raid/data/SDS_MVO/_features/bandrms --out $FLAGS --start 2018-11-01 --end 2018-11-16 --qc all --detectors all \
               --config montserrat.yaml
 ```
+
+**Where features live.** The permanent store of an archive is `<SDS root>/_features/bandrms`, the default
+for `--out`. Keeping it beside the data means it is mirrored and archived along with it. A store for a
+trial or an active project can go under `~/work` (`--out`). It is derived data and can be rebuilt from the
+waveforms (about 25 s per 100-sps channel-day per core), so it does not need the archive's sha256 index or
+provenance records.
 
 Without installation, use `python -m flovopy.qc.cli ...` (features) with `PYTHONPATH` set to the checkout.
 `flovopy-flags` is `python -c "from flovopy.qc.cli import flags_main; flags_main()" ...`.

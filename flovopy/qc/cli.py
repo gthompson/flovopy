@@ -55,10 +55,20 @@ def _feature_job(args):
     return process_file(*args)
 
 
+FEATURES_DIR = "_features/bandrms"
+
+
+def default_store(sds_root: str) -> str:
+    """The permanent feature store of an SDS archive: <sds_root>/_features/bandrms. Underscore folders hold
+    non-waveform material in these archives (_index, _provenance), and keeping features beside the data means
+    they move, mirror and get archived with it. Use --out for a scratch store (e.g. under ~/work)."""
+    return os.path.join(sds_root, FEATURES_DIR)
+
+
 def features_main(argv=None):
     ap = argparse.ArgumentParser(prog="flovopy-features", description=__doc__.split("\n\n")[0])
-    ap.add_argument("--sds", required=True, help="SDS root (read only)")
-    ap.add_argument("--out", required=True, help="feature store root")
+    ap.add_argument("--sds", required=True, help="SDS root (only read)")
+    ap.add_argument("--out", help=f"feature store root (default: <sds>/{FEATURES_DIR}, next to the data)")
     ap.add_argument("--start", required=True)
     ap.add_argument("--end", required=True, help="exclusive")
     for k in ("net", "sta", "loc", "cha"):
@@ -66,6 +76,7 @@ def features_main(argv=None):
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--overwrite", action="store_true")
     a = ap.parse_args(argv)
+    a.out = a.out or default_store(a.sds)
     files = sds_files(a.sds, a.start, a.end, a.net, a.sta, a.loc, a.cha)
     print(f"{len(files)} day files", flush=True)
     os.makedirs(a.out, exist_ok=True)
