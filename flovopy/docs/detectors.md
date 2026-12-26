@@ -2,7 +2,7 @@
 
 `flovopy.features`, `flovopy.qc` and `flovopy.detectors` turn a whole SDS archive into a table of flagged
 intervals. The table covers channel health (dead, flat, railed, clipped, noisy, spikes, dropouts, DC steps, gain
-steps) and environmental or cultural signals (rain, wind, machinery, thunder). Each method was ported from a
+steps) and environmental or cultural signals (rain, wind, machinery, thunder, impulsive and emergent transients). Each method was ported from a
 project where it was tested against ground truth:
 
 | Module | Flags | Origin | Validation there |
@@ -20,6 +20,7 @@ project where it was tested against ground truth:
 | `detectors.machinery` | machinery | Belham `rain/machinery_detector.py` | MTB4 sand mining; MBGH tracks it |
 | `detectors.thunder` | thunder_candidate, thunder | KSC `studies/thunder/` (13_thunder_paper) | GLM / METAR: 38/40 storm hours within 10 km, 3 % false hours |
 | `detectors.lightning` | (GLM, pickup test) | KSC `studies/thunder/glm.py`, `emspikes.py` | |
+| `detectors.transient` | impulsive_candidate, emergent_candidate, impulsive_transient, emergent_transient | KSC `ksclib/detectors.py` (launch and boom detectors) | KSC ensemble notebook 06: launch origins and landing booms with known times |
 
 ## Two stages
 
@@ -124,6 +125,17 @@ detectors.rain:
   median std. Any impulsive source passes. **thunder** (waveforms) applies the KSC trigger-feature rules
   and the 3-in-30-min episode rule. With a single microphone (MTB), the coherence test needs the
   co-located seismometer as the second sensor, or it is skipped.
+- **impulsive_transient / emergent_transient**: the KSC boom and launch detectors, renamed for the signal
+  shape. An STA/LTA trigger is kept by its envelope: an impulsive pick lasts at most 6 s (1-40 Hz, envelope
+  SNR >= 8), an emergent one at least 15 s and builds up (1-20 Hz, SNR >= 4, lead ratio < 1.5). An impulsive
+  pick inside an emergent one on the same channel is part of it. Candidate hours come from the features: a
+  block peak 12x the hourly std (impulsive), or the 1-20 Hz level 0.5 dex above its 30-min background for
+  30 s (emergent). Only those hours are read and picked. Picks within 15 s (impulsive) or 120 s (emergent)
+  form one flag. Rain, wind gusts and nearby traffic also make transients, so require `min_stations` >= 2
+  on an array. For event times, `associate` gives a source origin (`mode="origin"`, with distances) or a
+  network arrival (`mode="arrival"`). With KSC's `LAUNCH`/`BOOM` parameters and `trusted_networks={"1R"}`,
+  the ported code reproduces ksclib's picks and associations exactly; checked on synthetic events on
+  2026-12-26.
 
 ## Calibration (Montserrat, Belham array, 2018-2019)
 

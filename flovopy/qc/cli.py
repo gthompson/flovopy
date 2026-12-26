@@ -32,7 +32,7 @@ import time
 import pandas as pd
 
 QC = ("dead", "railed", "noisy", "spikes", "steps", "calibration")
-DETECTORS = ("rain", "wind", "machinery", "thunder")
+DETECTORS = ("rain", "wind", "machinery", "thunder", "transient")
 
 
 def sds_files(root, start, end, net="*", sta="*", loc="*", cha="*"):
