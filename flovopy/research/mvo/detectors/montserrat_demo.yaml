@@ -1,0 +1,21 @@
+# flovopy-flags parameters for the SDS_MVO demo (MTB1-4 Belham array + MVO MB* stations), 2018-11.
+# Keys are qc.<name> / detectors.<name>; anything not given uses the module's DEFAULTS.
+qc.dead:                                                          # counts in 0.5-1 / 1-5 / 5-40 Hz (qc.dead docstring)
+  thresholds:
+    "MV.MTB?.10.HDF": {std: null, lp: 2.0, mid: 3.0, hp: null}    # Centaur + infraBSU (MTB2 dead after 2019-08-08)
+    "MV.MTB?.00.HH?": {std: null, lp: 5.0, mid: 5.0, hp: 2.5}     # Centaur + Trillium Compact
+qc.railed:
+  full_scale: {"MV.MTB*": 8388608}                                # 24-bit Centaur
+detectors.machinery:
+  seed_ids: ["MV.MTB4.00.HHZ"]                 # MTB3 HHZ is noisy from Aug 2018 (BelhamLahars): false machine flags
+  reference: {"MV.MTB4.00.HHZ": "MV.MTB1.00.HHZ"}
+  use_rain: true
+detectors.rain:
+  seed_ids: ["MV.MTB?.10.HDF"]
+detectors.wind:
+  seed_ids: ["MV.MTB?.10.HDF"]
+detectors.thunder:
+  seed_ids: ["MV.MTB?.10.HDF"]
+  sds_root: /hal/data/SDS_MVO
+  sites:
+    MTB3: {ref: MV.MTB3.10.HDF, conf: MV.MTB3.00.HHZ, seis: MV.MTB3.00.HHZ}
