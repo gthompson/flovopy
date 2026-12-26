@@ -136,6 +136,11 @@ detectors.rain:
   network arrival (`mode="arrival"`). With KSC's `LAUNCH`/`BOOM` parameters and `trusted_networks={"1R"}`,
   the ported code reproduces ksclib's picks and associations exactly; checked on synthetic events on
   2026-12-26.
+  **Not calibrated for archive scans.** On the Belham array (4 microphones, `min_stations=2`) it flagged about
+  300-400 impulsive and 110-150 emergent transients a day (6 and 12 Nov 2018). Most impulsive flags have a
+  lead ratio near 0.1, so they build up: they are not boom-like (KSC booms: 95 % above 1.3). They are more
+  likely rain bursts, rockfalls or other local events. Treat the flags as candidates until the thresholds
+  are tuned against events of known type.
 
 ## Calibration (Montserrat, Belham array, 2018-2019)
 
