@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 from obspy import Trace, Stream
 from obspy.signal.trigger import classic_sta_lta
-from scipy.signal import periodogram, detrend, hilbert
+from scipy.signal import periodogram, detrend
 
 ALGORITHM_VERSION = 'pretrigger-windows-1'
 __all__ = ['PretriggerSettings', 'detect_pretrigger_window']
@@ -167,49 +167,13 @@ def frequency_checks(x, fs, cfg):
 
 
 def hilbert_diagnostic(x, fs, cfg):
-    """Hilbert analytic phase and first-difference IF on finite contiguous runs.
+    """Return the historical signed sample diagnostics, including legacy smoothing."""
+    from .frequency import InstantaneousFrequencySettings, instantaneous_frequency
 
-    Each run is linearly detrended; no bandpass, interpolation or gap filling.
-    IF time lies halfway between the two samples used by its phase difference.
-    FFT Hilbert is OFFLINE/nonlocal. One-second edge exclusions are heuristic,
-    not a guarantee of freedom from end effects. Signed raw IF is retained.
-    """
-    if not np.isfinite(fs) or fs<=0:raise ValueError('Invalid sampling rate')
-    data=np.array(np.ma.asarray(x,dtype=float).filled(np.nan),copy=True)
-    columns=['time_trace_s','envelope_counts','phase_midpoint_rad','instantaneous_hz_raw',
-             'instantaneous_hz_valid','instantaneous_hz_smoothed',
-             'edge_excluded','low_envelope','nonpositive_or_nonfinite_frequency','envelope_floor_counts']
-    pieces=[]
-    for a,b in _runs(np.isfinite(data)):
-        if b-a<4:continue
-        y=detrend(data[a:b],type='linear');z=hilbert(y)
-        phase=np.unwrap(np.angle(z));envelope=np.abs(z)
-        times=(np.arange(a,b-1)+.5)/fs
-        raw=np.diff(phase)*fs/(2*np.pi)
-        mid_envelope=(envelope[:-1]+envelope[1:])/2
-        ref=mid_envelope[(times>=cfg.reference_start_s)&(times<cfg.reference_end_s)]
-        ref=ref[np.isfinite(ref)&(ref>0)]
-        scale=float(np.median(ref)) if len(ref) else float(np.median(mid_envelope))
-        floor=cfg.hilbert_envelope_floor_fraction*scale
-        # Requiring BOTH endpoints avoids trusting a derivative across a node.
-        low=(np.minimum(envelope[:-1],envelope[1:])<=max(floor,np.finfo(float).tiny))
-        edge=((times-a/fs)<cfg.hilbert_edge_s)|(((b-1)/fs-times)<cfg.hilbert_edge_s)
-        bad=(raw<=0)|~np.isfinite(raw)
-        valid=~(low|edge|~np.isfinite(raw))  # signed estimates remain in summaries
-        measured=np.where(valid,raw,np.nan);smooth=measured.copy()
-        width=max(1,int(round(cfg.hilbert_smooth_s*fs)))
-        if width%2==0:width+=1
-        if cfg.hilbert_smooth_s>0 and width>1:
-            smooth=pd.Series(measured).rolling(width,center=True,
-                min_periods=max(1,int(np.ceil(width*.5)))).median().to_numpy(copy=True)
-            smooth[~valid]=np.nan  # no estimate at an unreliable centre; no gap crossing
-        frame=pd.DataFrame(dict(time_trace_s=times,envelope_counts=mid_envelope,
-            phase_midpoint_rad=(phase[:-1]+phase[1:])/2,instantaneous_hz_raw=raw,
-            instantaneous_hz_valid=measured,instantaneous_hz_smoothed=smooth,
-            edge_excluded=edge,low_envelope=low,nonpositive_or_nonfinite_frequency=bad,
-            envelope_floor_counts=floor))
-        pieces.append(frame)
-    return pd.concat(pieces,ignore_index=True) if pieces else pd.DataFrame({c:pd.Series(dtype=bool if c in ['edge_excluded','low_envelope','nonpositive_or_nonfinite_frequency'] else float) for c in columns})
+    settings = InstantaneousFrequencySettings(
+        cfg.reference_start_s, cfg.reference_end_s, cfg.hilbert_edge_s,
+        cfg.hilbert_envelope_floor_fraction, cfg.hilbert_smooth_s, legacy_smoothing=True)
+    return instantaneous_frequency(x, fs, settings)
 
 
 def _summarize_hilbert(frequency,samples,fs):

@@ -9,6 +9,7 @@ This package reads surviving BOB monitoring formats without applying a dataset's
 | `read_annual` | Full-year float32 arrays with a validated header-length word (576-byte header / 600-second spacing by default) |
 | `read_rsam`, `read_rsam_events`, `read_tilt` | Semantic wrappers around that annual layout; callers provide channel interpretations |
 | `read_ssam` | Dated text records, 16 positional band values by default; the same reader handles SSAM layouts under DATA directories |
+| `read_ssam_fft` | Hourly binary SSAM files (`YYMMDDHH.FFT`) from MDETECT: 16 bands for up to 16 channels about every 61 s, with seconds and the band limits stored in the file |
 | `read_mudflow` | Dated text records with three positional values by default |
 | `read_rain` | Dated text records with eight positional values by default |
 | `read_counts` | Dated scalar records, retaining blank values and zero counts |
@@ -104,6 +105,18 @@ paths = plot_daily_band_spectrograms(
     page="day", start="1991-06-01", end="1991-06-17",
     spectral_bands=heatmap, broad_bands=broad,
 )
+```
+
+MDETECT's hourly binary files work the same way. Their times mark the end of each
+record and are often a few seconds early or late, so let cells be trimmed:
+
+```python
+from flovopy.legacy.bob import read_ssam_fft
+data = read_ssam_fft("/path/to/SSAM_FFT")          # times on MDETECT's clock, as stored
+results = ssam_to_spectrograms(data, interval_seconds=61, time_anchor="end")
+fig = plot_band_spectrograms(results, spectral_bands=heatmap, broad_bands=broad,
+    start="1991-05-20", end="1991-05-21", log_colors=True,
+    trim_overlaps=True, skip_empty=True)
 ```
 
 `BandSpectrogramResult` lives in `flovopy.processing.spectrograms`. Its times are
