@@ -92,7 +92,7 @@ def write_wavfile(
     merge_traces: bool = True,
     align_traces: bool = True,
     merge_method: int = 1,
-    fill_value: float = 0.0,
+    fill_value: float | None = None,
     basename: str | None = None,
 ) -> str:
     """
@@ -104,7 +104,8 @@ def write_wavfile(
     - skip an existing output file;
     - sort by station and channel;
     - merge matching trace IDs;
-    - pad all traces to the full stream time range;
+    - pad all traces to the full stream time range (padding is masked, so
+      it is written as a gap, not as zeros; pass fill_value to fill it);
     - write MiniSEED through write_mseed().
 
     numchans controls the filename suffix. If omitted, it is calculated

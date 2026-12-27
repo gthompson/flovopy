@@ -98,6 +98,70 @@ def mask_gaps(
     return tr
 
 
+def mask_zero_runs(
+    trace: Trace,
+    *,
+    min_duration_s: float = 1.0,
+    min_sampling_rate: float = 10.0,
+    inplace: bool = False,
+) -> Trace:
+    """
+    Mask runs of exact zeros lasting at least ``min_duration_s``, and every
+    NaN/inf sample, so that they are written as gaps rather than data.
+
+    Telemetry dropouts and gap fill from earlier merges appear as runs of exact
+    zeros (MVO Earthworm dropouts are exactly 1 s or 2 s). Live seismic or
+    acoustic signal does not hold exact zero for that long: in ~30,000 raw MVO
+    traces (1995-2008) no zero run inside live signal lasted >= 0.5 s.
+    NaN never occurs in raw data, so any NaN is masked regardless of length
+    (it cannot be stored in an integer MiniSEED record anyway).
+
+    Parameters
+    ----------
+    trace
+        Input trace. Integer data keep their dtype (masked array).
+    min_duration_s
+        Shortest zero run treated as a gap. The run must also be >= 2 samples.
+        The comparison is inclusive: a run of exactly ``min_duration_s`` is masked.
+    min_sampling_rate
+        Traces sampled below this rate (tilt, weather, SOH, RSAM) are left
+        alone, because their values legitimately repeat for seconds.
+    inplace
+        If True, modify the input trace in place.
+
+    Returns
+    -------
+    Trace
+        Trace whose data are a masked array if anything was masked, otherwise
+        unchanged.
+    """
+    tr = trace if inplace else trace.copy()
+    sr = float(getattr(tr.stats, "sampling_rate", 0.0) or 0.0)
+    data = tr.data
+    if data is None or len(data) == 0 or sr < min_sampling_rate:
+        return tr
+
+    base = np.ma.getdata(data)
+    mask = np.ma.getmaskarray(data).copy() if np.ma.isMaskedArray(data) else np.zeros(base.size, bool)
+    if base.dtype.kind == 'f':
+        mask |= ~np.isfinite(base)
+    zero = (base == 0) & ~mask
+    n_min = max(2, int(round(min_duration_s * sr)))
+    if zero.any():
+        d = np.diff(np.r_[0, zero.astype(np.int8), 0])
+        starts = np.flatnonzero(d == 1)
+        ends = np.flatnonzero(d == -1)
+        for a, b in zip(starts, ends):
+            if b - a >= n_min:
+                mask[a:b] = True
+
+    if mask.any():
+        tr.data = np.ma.masked_array(base, mask=mask, copy=False)
+    elif np.ma.isMaskedArray(data):
+        tr.data = np.asarray(base)
+    return tr
+
+
 def unmask_gaps(
     trace: Trace,
     *,

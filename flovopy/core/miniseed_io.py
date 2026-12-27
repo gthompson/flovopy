@@ -9,7 +9,7 @@ from typing import Optional
 import numpy as np
 from obspy import read, Stream, Trace
 
-from flovopy.core.gaputils import unmask_gaps
+from flovopy.core.gaputils import mask_zero_runs, unmask_gaps
 from flovopy.core.trace_utils import (
     sanitize_stream,
     remove_empty_traces,
@@ -526,7 +526,8 @@ def write_mseed(
     tr: Stream | Trace,
     mseedfile: str,
     *,
-    fill_value: float | None = 0.0,
+    fill_value: float | None = None,
+    zero_run_s: float | None = 1.0,
     overwrite_ok: bool = True,
     pickle_fallback: bool = False,
     encoding: Optional[str] = None,
@@ -541,10 +542,16 @@ def write_mseed(
     """
     Write a Trace or Stream to MiniSEED.
 
-    Float traces whose samples are all whole numbers within int32 (raw counts
-    that passed through float arithmetic) are written as int32 with STEIM
-    compression, unless ``integer_if_exact=False`` or a float ``encoding`` is
-    requested. Their values are unchanged.
+    Defaults are lossless and gap-honest:
+
+    - runs of exact zeros lasting >= 1 s and all NaN samples are treated as
+      gaps (``zero_run_s``; see ``gaputils.mask_zero_runs``), on traces
+      sampled at >= 10 Hz;
+    - gaps are never filled: traces are split at them (``fill_value=None``);
+    - float traces whose samples are all whole numbers within int32 (raw counts
+      that passed through float arithmetic) are written as int32 with STEIM
+      compression, unless ``integer_if_exact=False`` or a float ``encoding`` is
+      requested. Their values are unchanged.
 
     This function can operate in two modes:
 
@@ -564,9 +571,13 @@ def write_mseed(
     mseedfile
         Output MiniSEED filename.
     fill_value
-        Fill value used when replacing masked gaps before writing.
-        If None, masked traces are instead split at their gaps, so gaps are
-        skipped rather than filled and data types are preserved.
+        None (default): masked traces are split at their gaps, so gaps are
+        skipped rather than filled and data types are preserved. A number
+        fills gaps with that value instead (legacy behaviour; 0.0 recreates
+        zero-filled gaps, which later look like data).
+    zero_run_s
+        Runs of exact zeros at least this long (seconds, inclusive) and all NaN
+        samples become gaps before writing. None disables this.
     overwrite_ok
         If True, overwrite the requested output path.
         If False, attempt indexed filenames like `.01`, `.02`, ...
@@ -602,6 +613,21 @@ def write_mseed(
     outpath.parent.mkdir(parents=True, exist_ok=True)
 
     obj = tr.copy()
+
+    if zero_run_s is not None:
+        masked = Stream()
+        for t in _as_stream(obj):
+            mask_zero_runs(t, min_duration_s=zero_run_s, inplace=True)
+            if np.ma.isMaskedArray(t.data) and np.ma.getmaskarray(t.data).all():
+                if verbose:
+                    print(f"[write_mseed] {t.id}: only zero runs / NaN, not written")
+                continue
+            masked.append(t)
+        if len(masked) == 0:
+            if verbose:
+                print(f"[write_mseed] nothing to write to {outpath}")
+            return None
+        obj = masked if isinstance(obj, Stream) or len(masked) > 1 else masked[0]
 
     if use_preprocess_pipeline and not bypass_processing:
 

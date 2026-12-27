@@ -279,7 +279,7 @@ def write_event_miniseed(
     _ = write_mseed(
         st,
         mseedfile=mseedfile,
-        fill_value=0.0,
+        fill_value=None,     # skip gaps, never fill
         overwrite_ok=overwrite_ok,
         pickle_fallback=pickle_fallback,
         encoding=encoding,   # None → dtype-driven by ObsPy

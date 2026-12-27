@@ -89,14 +89,15 @@ def test_non_integral_floats_stay_float(tmp_path):
     assert st[0].stats.mseed.encoding == "FLOAT32"
 
 
-def test_flat_and_zero_traces_are_kept(tmp_path):
+def test_flat_trace_kept_zero_trace_dropped(tmp_path):
+    # A flat non-zero trace is data. A trace of zeros lasting >= 1 s is a gap
+    # (zero_run_s rule), so nothing is written for it.
     client = EnhancedSDSClient(tmp_path)
     client.write_stream(Stream([_tr(np.full(400, -3475, dtype=np.int32), T0),
                                 _tr(np.zeros(400, dtype=np.int32), T0, cha="HHN")]))
     _, z = _read_day(client, T0)
-    _, n = _read_day(client, T0, cha="HHN")
     assert z[0].stats.npts == 400 and np.all(z[0].data == -3475)
-    assert n[0].stats.npts == 400 and np.all(n[0].data == 0)
+    assert not client.build_sds_filename("NU", "MASN", "", "HHN", T0).exists()
 
 
 def test_steim2_overflow_falls_back_to_int32(tmp_path):
@@ -104,7 +105,7 @@ def test_steim2_overflow_falls_back_to_int32(tmp_path):
     data[500] = 2**31 - 1
     data[501] = -2**31
     out = write_mseed(_tr(data, T0), str(tmp_path / "x.mseed"),
-                      fill_value=None, encoding="auto")
+                      fill_value=None, encoding="auto", zero_run_s=None)
     tr = read(out)[0]
     assert tr.stats.mseed.encoding == "INT32"
     np.testing.assert_array_equal(tr.data, data)

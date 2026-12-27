@@ -183,7 +183,8 @@ def sanitize_trace(
                 s = masked[gap_starts[i]]
                 e = masked[gap_ends[i]] + 1
                 if (e - s) < min_gap_samples:
-                    data.mask[s:e] = False
+                    # short zero runs are data; NaN never is
+                    data.mask[s:e] = ~np.isfinite(np.ma.getdata(data)[s:e])
 
     target.data = data
     target.stats.npts = len(target.data)
