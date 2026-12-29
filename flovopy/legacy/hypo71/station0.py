@@ -17,6 +17,24 @@ from ._geo import dm_to_decimal, haversine_km
 # STATION0.HYP parsing
 # -----------------------------------------------------------------------------
 
+def station0_minutes(field: str) -> float:
+    """
+    Minutes from a 5-character STATION0.HYP minutes field.
+
+    SEISAN writes minutes as F5.3, so a field without a decimal point has an
+    implied one: '44613' is 44.613 minutes and ' 9609' is 9.609 minutes.
+    A field with a decimal point is read as written: '44.53' is 44.53 minutes.
+    (Reading '44613' as 44613 minutes, or as 44 minutes 61.3 seconds, puts
+    stations hundreds of metres to kilometres from their true positions.)
+    """
+    f = field.strip()
+    if not f:
+        raise ValueError("empty minutes field")
+    if "." in f:
+        return float(f)
+    return float(f.replace(" ", "0")) / 1000.0
+
+
 def parse_station0_line(line: str, expected_len: Optional[int] = 27) -> Optional[dict]:
     """
     Parse one fixed-width STATION0.HYP station line.
@@ -26,10 +44,10 @@ def parse_station0_line(line: str, expected_len: Optional[int] = 27) -> Optional
       cols  0:2   -> two leading blanks
       cols  2:6   -> station code
       cols  6:8   -> latitude degrees
-      cols  8:13  -> latitude minutes
+      cols  8:13  -> latitude minutes (F5.3: '44613' = 44.613; see station0_minutes)
       col  13     -> latitude hemisphere (N/S)
       cols 14:17  -> longitude degrees
-      cols 17:22  -> longitude minutes
+      cols 17:22  -> longitude minutes (F5.3)
       col  22     -> longitude hemisphere (E/W)
       cols 23:27  -> elevation in meters
 
@@ -54,11 +72,11 @@ def parse_station0_line(line: str, expected_len: Optional[int] = 27) -> Optional
     try:
         station = line[2:6].strip()
         lat_deg = int(line[6:8].strip())
-        lat_min = float(line[8:13].strip())
+        lat_min = station0_minutes(line[8:13])
         lat_hemi = line[13].strip().upper()
 
         lon_deg = int(line[14:17].strip())
-        lon_min = float(line[17:22].strip())
+        lon_min = station0_minutes(line[17:22])
         lon_hemi = line[22].strip().upper()
 
         elevation_m = int(line[23:27].strip())
