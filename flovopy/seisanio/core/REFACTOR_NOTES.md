@@ -12,4 +12,4 @@
 3. Existing `fixid=True` code in the generic archive calls MVO logic. This is a compatibility issue to disentangle after representative historical data tests.
 4. `to_sds()` currently has no structured failure record for writer exceptions and only optionally returns counts; a future pass should add a per-file result type.
 5. Verify conversion and QuakeML round-trips with ObsPy in your flovopy environment; this sandbox does not have ObsPy installed.
-6. The historical `run_seisan2sds.py` has extra day-clipping and Datascope behavior; it is intentionally not replaced until parity tests are available.
+6. The historical `run_seisan2sds.py` (day-clipping, Datascope export) moved to MontserratSDS as `mvo.seisan2sds` on 2026-12-29.
