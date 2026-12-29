@@ -15,7 +15,7 @@ from typing import Iterator
 from obspy import Stream, UTCDateTime, read
 
 from flovopy.enhanced.sdsclient import EnhancedSDSClient
-from flovopy.core.trace_utils import fix_trace_mvo
+from mvo.ids import fix_trace_mvo  # MontserratSDS package
 
 LOG = logging.getLogger(__name__)
 SECONDS_PER_DAY = 86400
@@ -123,7 +123,7 @@ def seisan_to_sds(
             counts["files"] += 1
             if net == "MV":
                 for trace in stream:
-                    fix_trace_mvo(trace, legacy=False, netcode=net)
+                    fix_trace_mvo(trace)
             if MBWHZ_only:
                 stream = stream.select(station="MBWH", component="Z")
             stream = _clip_to_day(stream, day)

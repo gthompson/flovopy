@@ -22,7 +22,7 @@ def test_wrap_stream_does_not_warn_and_is_not_quakeml_field():
     assert enhanced.resource_id == original.resource_id
 
 
-def test_mvo_parser_native_conversion_is_used():
+def test_parser_native_conversion_is_used():
     native = EnhancedEvent.wrap(Event(), meta=EnhancedEventMeta(metrics={"aefrows": [1]}))
     parser = SimpleNamespace(to_enhancedevent=lambda: native, eventobj=Event())
     assert _enhance(parser) is native

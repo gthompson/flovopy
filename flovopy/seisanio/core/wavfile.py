@@ -1,9 +1,8 @@
 import os
 from obspy import read, UTCDateTime
 
-from flovopy.seisanio.utils.helpers import filetime2spath#, legacy_or_not
+from flovopy.seisanio.utils.helpers import filetime2spath
 from flovopy.core.trace_utils import fix_trace_id
-from flovopy.research.mvo.mvo_ids import fix_trace_mvo
 
 
 class Wavfile:
@@ -40,13 +39,14 @@ class Wavfile:
             evtime = self.filetime
         return blanksfile(self.path, evtype, userid, overwrite=overwrite, evtime=evtime)
 
-    def read(self, fixid=True, verbose=False):
+    def read(self, fixid=True, verbose=False, trace_fixer=None):
+        """Read the file into ``self.st``. With ``fixid``, each trace keeps its
+        ``original_id`` and is corrected by ``trace_fixer(trace, path)`` if given
+        (e.g. ``mvo.ids.mvo_trace_fixer``), else by the generic ``fix_trace_id``."""
         if not os.path.exists(self.path):
             if verbose:
                 print(f"[Wavfile.read] File does not exist: {self.path}")
             return False
-
-        self.legacy, self.network = legacy_or_not(self.path)
 
         try:
             self.st = read(self.path)
@@ -54,12 +54,10 @@ class Wavfile:
             if fixid:
                 for tr in self.st:
                     tr.stats.original_id = tr.id
-
-                    if self.legacy:
-                        fix_trace_id(tr, legacy=True, netcode="MV")
-
+                    if trace_fixer is not None:
+                        trace_fixer(tr, self.path)
                     else:
-                        fix_trace_mvo(tr, verbose=verbose)
+                        fix_trace_id(tr)
 
             if len(self.st) > 0:
                 self.start_time = min(tr.stats.starttime for tr in self.st)

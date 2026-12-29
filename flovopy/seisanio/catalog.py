@@ -82,7 +82,8 @@ def convert_archive_catalog(archive, starttime, endtime, *, db=None,
 
     enhanced=True stores EnhancedEvents (with .meta) in an EnhancedCatalog.
 
-    Parser defaults to generic Sfile; pass MVOSfile explicitly for MVO.
+    Parser defaults to generic Sfile; pass an observatory subclass explicitly
+    (e.g. ``mvo.sfile.MVOSfile`` in the MontserratSDS repository).
     Failures are reported rather than silently discarded. No data is written.
     """
     if enhanced:

@@ -194,31 +194,27 @@ def plot_seismograms_basic(st, outfile=None, units=None):
         channels='ZNE'
     )
 
-def plot_station_amplitude_map(st, station0hypfile=None, outfile=None, cmap='Reds'):
-    """Plot a map of station amplitudes using coordinates from a STATION0.HYP file.
+def plot_station_amplitude_map(st, outfile=None, cmap='Reds', extent=None, volcano=None):
+    """Plot a map of station peak amplitudes.
 
     Parameters:
-    - st (obspy.Stream): Stream with peak amplitudes in `tr.stats.metrics.peakamp`
-    - station0hypfile (str): Path to STATION0.HYP file
+    - st (obspy.Stream): traces with ``tr.stats.lon``, ``tr.stats.lat`` and
+      ``tr.stats.metrics.peakamp``
     - outfile (str): Path to save figure; if None, figure is shown
     - cmap (str): Matplotlib colormap for amplitude scaling (default='Reds')
-
-    Notes:
-    - Volcano location is hardcoded to Soufrière Hills, Montserrat
-    - Station coordinates and amplitudes must be present in each Trace
-    - Uses `parse_STATION0HYP()` and `add_station_locations()` from `seisan_classes`
+    - extent (list): [lon_min, lon_max, lat_min, lat_max]; default: the stations
+      plus a 0.02 degree margin
+    - volcano (tuple): optional (lon, lat) marked with a star
     """
     import cartopy.crs as crs
     import cartopy.feature as cf
-    from seisan_classes import parse_STATION0HYP, add_station_locations
 
-    if not station0hypfile:
-        raise ValueError("STATION0.HYP file path must be provided.")
-
-    station_locationsDF = parse_STATION0HYP(station0hypfile)
-    add_station_locations(st, station_locationsDF)
-
-    extent = [-62.27, -62.12, 16.67, 16.82]  # Montserrat
+    if extent is None:
+        lo = [tr.stats.lon for tr in st if hasattr(tr.stats, 'lon')]
+        la = [tr.stats.lat for tr in st if hasattr(tr.stats, 'lat')]
+        if not lo:
+            raise ValueError("No trace has stats.lon/stats.lat; pass extent or add coordinates.")
+        extent = [min(lo) - 0.02, max(lo) + 0.02, min(la) - 0.02, max(la) + 0.02]
     fig = plt.figure(figsize=(10, 6))
     ax = fig.add_subplot(1, 1, 1, projection=crs.PlateCarree())
     ax.set_extent(extent)
@@ -244,9 +240,9 @@ def plot_station_amplitude_map(st, station0hypfile=None, outfile=None, cmap='Red
     for lon, lat, label in zip(lons, lats, labels):
         ax.text(lon, lat, label, transform=crs.PlateCarree(), fontsize=8)
 
-    # Volcano location
-    ax.scatter(-62.1833326, 16.7166638, s=300, marker='*', color='orange',
-               edgecolor='k', transform=crs.PlateCarree(), zorder=5)
+    if volcano is not None:
+        ax.scatter(volcano[0], volcano[1], s=300, marker='*', color='orange',
+                   edgecolor='k', transform=crs.PlateCarree(), zorder=5)
 
     plt.colorbar(scatter, ax=ax, label='Peak Amplitude')
     plt.title('Station Peak Amplitudes')

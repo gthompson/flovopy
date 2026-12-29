@@ -7,12 +7,10 @@ now lives in seisanio, next to the SEISAN writer.  ``flovopy.legacy.seislog`` an
 import sys
 
 from flovopy.seisanio import seislog as core
-from flovopy.seisanio.seislog import (MVO_DSN_CHANNELS, MVO_Y2K_YEARS, SeislogError, SeislogFile,
-                                      is_seislog, mvo_dsn_seed_id, parse_block_header, read_header,
-                                      read_os9, read_qnx, read_seislog, seislog_to_wavfile)
+from flovopy.seisanio.seislog import (SeislogError, SeislogFile, is_seislog, parse_block_header,
+                                      read_header, read_os9, read_qnx, read_seislog, seislog_to_wavfile)
 
 sys.modules[__name__ + '.core'] = core
 
-__all__ = ['MVO_DSN_CHANNELS', 'MVO_Y2K_YEARS', 'SeislogError', 'SeislogFile', 'is_seislog',
-           'mvo_dsn_seed_id', 'parse_block_header', 'read_header', 'read_os9', 'read_qnx',
-           'read_seislog', 'seislog_to_wavfile']
+__all__ = ['SeislogError', 'SeislogFile', 'is_seislog', 'parse_block_header', 'read_header',
+           'read_os9', 'read_qnx', 'read_seislog', 'seislog_to_wavfile']

@@ -18,7 +18,7 @@ INVENTORY_XML = METADATADIR / "MV.xml"
 DEM_DEFAULT = METADATADIR / "MONTSERRAT_DEM_WGS84_MASTER.tif"
 
 # Montserrat default region (lon_min, lon_max, lat_min, lat_max)
-from flovopy.research.mvo.mvo_ids import REGION_DEFAULT, DOME_LOCATION
+from mvo.ids import REGION_DEFAULT, DOME_LOCATION  # MontserratSDS package
 
 # Load inventory
 INV = read_inventory(INVENTORY_XML)

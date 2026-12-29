@@ -16,15 +16,24 @@ class SeisanArchive:
     - continuous waveform iteration
     - event-based waveform retrieval via S-files
     - Seisan WAV filename parsing
-    - optional Seisan/MVO trace-id fixing
+    - optional trace-id fixing through a caller-supplied ``trace_fixer``
     - optional shared waveform preprocessing
     - conversion of WAV archives to SDS
     """
 
-    def __init__(self, root, db_cont=None, db_event=None):
+    def __init__(self, root, db_cont=None, db_event=None, trace_fixer=None):
+        """
+        trace_fixer : callable or None
+            Optional ``trace_fixer(trace, wavpath)`` that corrects one trace in
+            place when files are read with ``fixid=True`` (observatory-specific
+            id rules live with the caller, e.g. ``mvo.ids.mvo_trace_fixer``).
+            Without it, ``fixid=True`` applies only the generic
+            :func:`flovopy.core.trace_utils.fix_trace_id`.
+        """
         self.root = Path(root)
         self.db_cont = db_cont
         self.db_event = db_event
+        self.trace_fixer = trace_fixer
 
     # ------------------------------------------------------------------
     # Path helpers
@@ -115,7 +124,7 @@ class SeisanArchive:
         read_data : bool
             If True, also read waveform data.
         fixid : bool
-            If True, apply Seisan/MVO trace-id fixing when reading.
+            If True, apply trace-id fixing when reading (see ``trace_fixer``).
         preprocess : bool
             If True, apply shared preprocessing after read.
         preprocess_fn : callable or None
@@ -146,14 +155,6 @@ class SeisanArchive:
 
         try:
             info["filetime"] = self._wavpath2datetime(wavpath)
-        except Exception:
-            pass
-
-        try:
-            from flovopy.seisanio.utils.helpers import legacy_or_not
-            legacy, network = legacy_or_not(str(wavpath))
-            info["legacy"] = legacy
-            info["network"] = network
         except Exception:
             pass
 
@@ -211,43 +212,24 @@ class SeisanArchive:
 
     def _apply_trace_id_fixes(self, st, wavpath=None, verbose=False):
         """
-        Apply Seisan/MVO trace-id fixes to a Stream in place.
+        Apply trace-id fixes to a Stream in place: ``self.trace_fixer`` if one
+        was given, otherwise the generic :func:`fix_trace_id`.
         """
-        from flovopy.seisanio.utils.helpers import legacy_or_not
         from flovopy.core.trace_utils import fix_trace_id
-
-        try:
-            from flovopy.research.mvo.mvo_ids import fix_trace_mvo
-        except Exception:
-            fix_trace_mvo = None
-
-        legacy = False
-        network = None
-        if wavpath is not None:
-            try:
-                legacy, network = legacy_or_not(str(wavpath))
-            except Exception:
-                legacy, network = False, None
 
         for tr in st:
             try:
                 tr.stats.original_id = tr.id
             except Exception:
                 pass
-
-            if legacy:
-                try:
-                    fix_trace_id(tr, legacy=True, netcode="MV")
-                except Exception as e:
-                    if verbose:
-                        print(f"[WARN] fix_trace_id failed for {tr.id}: {e}")
-            else:
-                if fix_trace_mvo is not None:
-                    try:
-                        fix_trace_mvo(tr, verbose=verbose)
-                    except Exception as e:
-                        if verbose:
-                            print(f"[WARN] fix_trace_mvo failed for {tr.id}: {e}")
+            try:
+                if self.trace_fixer is not None:
+                    self.trace_fixer(tr, wavpath)
+                else:
+                    fix_trace_id(tr)
+            except Exception as e:
+                if verbose:
+                    print(f"[WARN] trace-id fix failed for {tr.id}: {e}")
 
         return st
 
@@ -264,7 +246,7 @@ class SeisanArchive:
     ):
         """
         Read a single waveform file, optionally applying:
-        - Seisan/MVO trace-id fixes
+        - trace-id fixes (see ``trace_fixer``)
         - shared preprocessing
 
         Parameters
@@ -274,7 +256,7 @@ class SeisanArchive:
         reader : callable
             Reader function, default ObsPy read().
         fixid : bool
-            If True, apply Seisan/MVO trace-id fixes.
+            If True, apply trace-id fixes (see ``trace_fixer``).
         preprocess : bool
             If True, apply preprocess_fn after reading/fixing.
         preprocess_fn : callable or None
@@ -389,7 +371,7 @@ class SeisanArchive:
         Parameters
         ----------
         fixid : bool
-            Apply Seisan/MVO trace-id fixes.
+            Apply trace-id fixes (see ``trace_fixer``).
         preprocess : bool
             Apply preprocess_fn after reading/fixing.
         preprocess_fn : callable or None

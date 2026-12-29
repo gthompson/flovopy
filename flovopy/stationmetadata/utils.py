@@ -512,34 +512,29 @@ def responses2inventory(net, sta, loc, fsamp, responses, lat=None, lon=None,
     return Inventory(networks=[network], source="USF_instrument_responses.py")
 
 
-def inventory_fix_ids(inv, netcode='MV'):
+def inventory_fix_ids(inv, netcode=None, nslc_fixer=None):
     """
-    Fix missing network and station codes in an ObsPy inventory and update channel codes based on sample rate.
+    Fill missing network codes in an ObsPy inventory and optionally rewrite channel ids.
 
     Parameters:
     inv (Inventory): ObsPy Inventory object to modify in-place.
-    netcode (str): Default network code to assign if missing.
-
-    Notes:
-    - Updates each channel code using `correct_nslc_mvo()` if network code is 'MV'.
-    - Uses sampling rate and initial channel code letter to determine if the sensor is short-period.
+    netcode (str): network code to assign where it is missing.
+    nslc_fixer (callable): optional ``nslc_fixer(nslc, sample_rate, short_period) -> nslc``
+        applied to every channel (observatory-specific rules live with the caller).
     """
-    from flovopy.core.trace_utils import correct_nslc_mvo
     for network in inv.networks:
-        if not network.code:
+        if not network.code and netcode:
             network.code = netcode
+        if nslc_fixer is None:
+            continue
         for station in network.stations:
+            sta = station.code
             for channel in station.channels:
-                if channel.code[0] in 'FCES':
-                    shortperiod = True
-                if channel.code[0] in 'GDBH':
-                    shortperiod = False
-                Fs = channel.sample_rate
-                nslc = network.code + '.' + station.code + '..' + channel.code
-                if netcode=='MV':
-                    nslc = correct_nslc_mvo(nslc, Fs, shortperiod=shortperiod)
-                net, sta, loc, chan = nslc.split('.')
+                short_period = channel.code[:1] in ('F', 'C', 'E', 'S')
+                nslc = f"{network.code}.{station.code}.{channel.location_code}.{channel.code}"
+                _, sta, loc, chan = nslc_fixer(nslc, channel.sample_rate, short_period).split('.')
                 channel.code = chan
+                channel.location_code = loc
             station.code = sta
 
 

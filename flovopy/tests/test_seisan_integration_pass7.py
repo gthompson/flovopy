@@ -56,16 +56,3 @@ def test_empty_catalog_roundtrip():
     result = audit_catalog_roundtrip(Catalog())
     assert result['passed']
     assert result['event_count'] == 0
-
-
-@pytest.mark.skipif(not os.environ.get('FLOVOPY_MVO_SFILE'),
-                    reason='Set FLOVOPY_MVO_SFILE to a representative real S-file')
-def test_real_mvo_sfile(tmp_path):
-    from flovopy.research.mvo.mvosfile import MVOSfile
-    source = Path(os.environ['FLOVOPY_MVO_SFILE'])
-    if not source.is_file():
-        pytest.skip(f'S-file unavailable: {source}')
-    report = audit_sfiles([source], parser=MVOSfile, enhanced=True)
-    write_audit_json(report, tmp_path / 'real_mvo_audit.json')
-    assert not report['failures'], report['failures']
-    assert report['quakeml_roundtrip']['passed'], report['quakeml_roundtrip']

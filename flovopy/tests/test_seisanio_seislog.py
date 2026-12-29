@@ -1,5 +1,5 @@
-"""SEISLOG (OS9/QNX) reader: synthetic files built from the os9sei/qnxsei layout,
-plus a check against real MVO DSN files and their SEISAN conversions when present."""
+"""SEISLOG (OS9/QNX) reader: synthetic files built from the os9sei/qnxsei layout.
+Checks against real MVO DSN files live in MontserratSDS (mvo/tests/test_seislog_mvo.py)."""
 import datetime as dt
 import os
 import tempfile
@@ -8,8 +8,19 @@ from pathlib import Path
 
 import numpy as np
 
-from flovopy.seisanio.seislog import (MVO_Y2K_YEARS, mvo_dsn_seed_id, parse_block_header,
-                                      read_seislog, is_seislog, seislog_to_wavfile)
+from flovopy.seisanio.seislog import (parse_block_header, read_seislog, is_seislog,
+                                      seislog_to_wavfile)
+
+# test fixtures: a Y2K box that subtracted 8 years, and a simple component -> channel map
+Y2K_YEARS = {1992: 2000, 1993: 2001}
+_CHANNELS = {'SBJZ': 'BHZ', 'SBJN': 'BHN', 'SBJE': 'BHE', 'S JZ': 'SHZ', 'S JN': 'SHN', 'S JE': 'SHE'}
+
+
+def seed_id(station, component, network='MV'):
+    s = station.strip()
+    if not s or component not in _CHANNELS:
+        return None
+    return f'{network}.{s}..{_CHANNELS[component]}'
 
 CHANS = [('STA1', 'SBJZ'), ('STA1', 'SBJN'), ('STA2', 'S JZ')]
 
@@ -151,24 +162,24 @@ class SeislogTests(unittest.TestCase):
         self.assertEqual(f.to_stream()[0].stats.starttime.datetime, self.t0)
         self.assertEqual(f.anchor_shift_s, 0.0)
 
-    def test_drift_and_mvo_y2k(self):
+    def test_drift_and_y2k(self):
         p = self.dir / 'y2k.T'
         t0 = dt.datetime(1993, 1, 5, 13, 14, 50, 40000)
         make_file(p, t0, self.data, stamp=lambda k: t0 + dt.timedelta(seconds=k // 2))
         f = read_seislog(p)
         self.assertEqual(f.header['year'], 1993)
         self.assertEqual(f.timing()['clock_class'], 'drift')
-        g = read_seislog(p, year_map=MVO_Y2K_YEARS)
+        g = read_seislog(p, year_map=Y2K_YEARS)
         self.assertEqual(g.year_correction, 8)
         self.assertEqual(g.header['starttime'], t0.replace(year=2001))
         self.assertEqual(g.block_times[0].year, 2001)
 
-    def test_mvo_y2k_block_stamps_mapped_on_their_own(self):
+    def test_y2k_block_stamps_mapped_on_their_own(self):
         # header already corrected to 2001, block stamps still 1993
         p = self.dir / 'hdrfixed.T'
         t0 = dt.datetime(2001, 2, 6, 20, 3, 14, 40000)
         make_file(p, t0, self.data, stamp=lambda k: t0.replace(year=1993) + dt.timedelta(seconds=k))
-        g = read_seislog(p, year_map=MVO_Y2K_YEARS)
+        g = read_seislog(p, year_map=Y2K_YEARS)
         self.assertEqual(g.year_correction, 0)
         self.assertEqual(g.block_times[0], t0)
         self.assertEqual(g.timing()['clock_class'], 'ok')
@@ -236,12 +247,6 @@ class SeislogTests(unittest.TestCase):
         t, _, s = parse_block_header(b'24:60:67107.039 31/00/91 365 A SNC')
         self.assertIsNone(t)
 
-    def test_mvo_ids(self):
-        self.assertEqual(mvo_dsn_seed_id('MBGH', 'SBJZ'), 'MV.MBGH..BHZ')
-        self.assertEqual(mvo_dsn_seed_id('MBWH', 'S JA'), 'MV.MBWH..SHA')
-        self.assertIsNone(mvo_dsn_seed_id('DUMM', 'S JZ'))
-        self.assertIsNone(mvo_dsn_seed_id('MBLG', 'DUMM'))
-
 
 class SeislogToWavfileTests(unittest.TestCase):
     def setUp(self):
@@ -249,14 +254,14 @@ class SeislogToWavfileTests(unittest.TestCase):
         self.dir = Path(self.tmp.name)
         rng = np.random.default_rng(1)
         self.data = rng.integers(-100000, 100000, size=(3, 75 * 40)).astype(np.int32)
-        self.t0 = dt.datetime(1993, 7, 1, 12, 51, 0, 40000)   # MVO Y2K: really 2001
+        self.t0 = dt.datetime(1993, 7, 1, 12, 51, 0, 40000)   # Y2K box: really 2001
         self.out = self.dir / 'WAV'
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def convert(self, p, **kw):
-        kw = dict(dict(year_map=MVO_Y2K_YEARS, seed_id=mvo_dsn_seed_id, network='MV'), **kw)
+        kw = dict(dict(year_map=Y2K_YEARS, seed_id=seed_id, network='MV'), **kw)
         return seislog_to_wavfile(p, self.out, 'MVO', **kw)
 
     def test_writes_seisan_named_miniseed(self):
@@ -282,7 +287,7 @@ class SeislogToWavfileTests(unittest.TestCase):
         from obspy import read
         p = self.dir / 'u.T'
         make_file(p, self.t0, self.data)
-        r = self.convert(p, seed_id=lambda s, c: None if s == 'STA2' else mvo_dsn_seed_id(s, c))
+        r = self.convert(p, seed_id=lambda s, c: None if s == 'STA2' else seed_id(s, c))
         self.assertEqual(r['unmapped'], ['STA2:S JZ'])
         self.assertIn('MV.STA2..SJZ', [tr.id for tr in read(r['path'])])
 
@@ -313,39 +318,6 @@ class SeislogToWavfileTests(unittest.TestCase):
         got = {tr.id: tr.data for tr in st}
         np.testing.assert_array_equal(got['MV.STA1..BHZ'], data[0])
         np.testing.assert_array_equal(got['MV.STA1..BHN'], data[1])
-
-
-REAL = Path('/home/thompsong/work/PROJECTS/MASTERING/seislog/WAV/DSNC_')
-
-
-@unittest.skipUnless((REAL / '1997/07/9707_01_1251_00T.MVO_18_C').exists(), 'MVO DSN originals not present')
-class RealMVOTests(unittest.TestCase):
-    def test_equals_seisan_conversion(self):
-        from obspy import read
-        for t, s in [('1997/07/9707_01_1251_00T.MVO_18_C', '1997/07/1997-07-01-1251-00S.MVO___018'),
-                     ('2000/05/0005_01_0016_50T.MVO_19_C', '2000/05/2000-05-01-0016-50S.MVO___019')]:
-            f = read_seislog(REAL / t)
-            st = read(str(REAL / s), format='SEISAN')
-            self.assertEqual(len(st), f.header['nchan'])
-            for i, tr in enumerate(st):
-                np.testing.assert_array_equal(tr.data, f.data[i])
-            self.assertEqual(f.timing()['rate_from_blocks'], 75.0)
-
-    def test_clock_anchor_joins_consecutive_files(self):
-        # header of the first file is 1 s late; with the block clock the files join exactly
-        a = read_seislog(REAL / '1997/10/9710_02_1524_27T.MVO_18_C')
-        b = read_seislog(REAL / '1997/10/9710_02_1544_26T.MVO_18_C')
-        ta, tb = a.to_stream(), b.to_stream()
-        self.assertEqual(a.anchor_shift_s, -1.0)
-        self.assertAlmostEqual(tb[0].stats.starttime - ta[0].stats.endtime, 1 / 75, places=6)
-        ha = a.to_stream(anchor='header')
-        self.assertAlmostEqual(tb[0].stats.starttime - ha[0].stats.endtime, 1 / 75 - 1, places=6)
-
-    def test_mvo_y2k_file_equals_corrected_copy(self):
-        a = read_seislog(REAL / '1993/01/9301_05_1314_50T.MVO_19_C', year_map=MVO_Y2K_YEARS)
-        b = read_seislog(REAL / '2001/01/0101_05_1314_50T.MVO_19_C')
-        self.assertEqual(a.header['starttime'], b.header['starttime'])
-        np.testing.assert_array_equal(a.data, b.data)
 
 
 if __name__ == '__main__':

@@ -509,19 +509,13 @@ def _clean_residuals(r, min_run=31, big_step=30.0):
     return c, nj
 
 
-MVO_Y2K_YEARS = {1992: 2000, 1993: 2001}
-"""Montserrat Volcano Observatory: OS9 was not Y2K-safe, so BGS put a box in the
-MVO Operations Room that subtracted exactly 8 years from the GPS time code; OS9
-stamped 2000 as 1992 and 2001 as 1993, and the 8 years were added back after
-transfer.  Pass ``year_map=MVO_Y2K_YEARS`` for files still stamped 1992/1993."""
-
-
 def read_seislog(path, variant='auto', year_map=None) -> SeislogFile:
     """Decode a SEISLOG file.
 
     variant: 'os9', 'qnx' or 'auto' (QNX if the header's column 897 is '2').
     year_map: optional {stamped_year: true_year} applied to the header and,
-        separately, to each block stamp (e.g. :data:`MVO_Y2K_YEARS`); the header
+        separately, to each block stamp (e.g. ``{1992: 2000, 1993: 2001}`` for
+        files from a Y2K box that subtracted 8 years); the header
         change is recorded in ``year_correction``.  Never applied by default.
     """
     with open(path, 'rb') as fh:
@@ -621,24 +615,6 @@ def is_seislog(path) -> bool:
         return False
 
 
-MVO_DSN_CHANNELS = {
-    # MVO DSN SEISLOG component -> SEED channel, verified by identical samples against
-    # the 2015 SEISAN->SDS archive (see montserrat_sds_work REPORT.md section 8).
-    'SBJZ': 'BHZ', 'SBJN': 'BHN', 'SBJE': 'BHE',
-    'S JZ': 'SHZ', 'S JN': 'SHN', 'S JE': 'SHE', 'S JA': 'SHA',
-    'A JN': 'SHN', 'PRES': 'BDF',
-}
-
-
-def mvo_dsn_seed_id(station, component, network='MV'):
-    """SEED id for an MVO DSN channel, or None where the mapping is not obvious
-    (DUMM/TEST/blank stations, unknown components): keep those as written."""
-    s = station.strip()
-    if not s or s in ('DUMM', 'TEST') or component not in MVO_DSN_CHANNELS:
-        return None
-    return f'{network}.{s}..{MVO_DSN_CHANNELS[component]}'
-
-
 def seislog_to_wavfile(path, out_root, dbstring, *, year_map=None, seed_id=None, network='',
                        as_os9sei=False, max_anchor_shift_s=60.0, skip_existing=True,
                        year_month_dirs=True):
@@ -646,8 +622,8 @@ def seislog_to_wavfile(path, out_root, dbstring, *, year_map=None, seed_id=None,
 
     The flovopy equivalent of ``os9sei``/``qnxsei``, writing through
     :func:`flovopy.seisanio.utils.helpers.write_wavfile`.  Proven on ~44,000 MVO
-    DSN files with ``year_map=MVO_Y2K_YEARS, seed_id=mvo_dsn_seed_id,
-    network='MV', dbstring='MVO'``.
+    DSN files; the MVO year map and id function are in the MontserratSDS
+    package (``mvo.seislog``).
 
     Timing is the reader's default (block clock), unless ``as_os9sei`` (header
     rate and time, as SEISAN does).  If the block clock is more than

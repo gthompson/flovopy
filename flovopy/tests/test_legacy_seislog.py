@@ -10,10 +10,8 @@ class LegacySeislogAliasTests(unittest.TestCase):
         import flovopy.legacy.seislog as legacy
         for name in legacy.__all__:
             self.assertIs(getattr(legacy, name), getattr(seislog, name), name)
-        from flovopy.legacy.seislog import MVO_Y2K_YEARS, mvo_dsn_seed_id, read_seislog
+        from flovopy.legacy.seislog import read_seislog
         self.assertIs(read_seislog, seislog.read_seislog)
-        self.assertIs(MVO_Y2K_YEARS, seislog.MVO_Y2K_YEARS)
-        self.assertIs(mvo_dsn_seed_id, seislog.mvo_dsn_seed_id)
 
     def test_core_module_is_new_module(self):
         import flovopy.legacy.seislog.core as core

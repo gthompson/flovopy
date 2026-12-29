@@ -12,7 +12,7 @@ import pandas as pd
 from obspy import read_inventory
 from importlib import reload
 from flowloc.wrappers import run_single_event, find_event_files, run_all_events
-from flovopy.research.mvo.mvo_ids import DOME_LOCATION, REGION_DEFAULT
+from mvo.ids import DOME_LOCATION, REGION_DEFAULT  # MontserratSDS package
 from flovopy.processing.sam import VSAM, DSAM 
 from flowloc.config import ASLConfig, tweak_config
 # -------------------------- Config --------------------------
@@ -58,7 +58,7 @@ print(gridobj)
 landgridobj = Grid.load(GLOBAL_CACHE / "land" / "Grid_9c2fd59b.pkl")
 
 # Montserrat constants
-from flovopy.research.mvo.mvo_ids import DOME_LOCATION, REGION_DEFAULT
+from mvo.ids import DOME_LOCATION, REGION_DEFAULT  # MontserratSDS package
 print("Dome (assumed source) =", dome_location)
 
 # events and wrappers
