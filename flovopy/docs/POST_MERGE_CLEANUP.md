@@ -44,7 +44,7 @@ and was removed from FloVoPy, which no longer depends on the Pinatubo code.
 
 Five tests fail during collection:
 
-- test_asl_event.py
+- test_asl_event.py (deleted 2026-12-29: old ASL pipeline, replaced by FlowLoc)
 - test_fdsn2sds.py
 - test_fdsn2sds2sam.py
 - test_run_iceweb.py
@@ -80,7 +80,7 @@ Actions:
 - Check whether IceWeb processing functionality remains available.
 - Check whether SDS-to-SAM workflows remain supported.
 - Restore or replace useful functionality where necessary.
-- Audit pipeline_runner.py and its reduce_metrics import.
+- pipeline_runner.py, run_asl.py, run_asl_summary.py deleted 2026-12-29 (old ASL pipeline, replaced by FlowLoc and flowloc-montserrat).
 
 ## Priority 4: Fix pyproject.toml entry points
 
