@@ -18,17 +18,30 @@ from obspy.core.event import (
 
 from flovopy.processing.sam import RSAM
 
-# All functions (sanitize_stream, despike_and_extract_events, etc.) would go here...
-# For brevity, only the refactored `decompose_sam` function is placed now.
+def decompose_sam(sam_obj, metric='mean', trigger_type='classicstalta', sta=1200, lta=7200, thresh_on=1.8,
+                  thresh_off=1.0, min_trigs=3, outfile=None, quakeml_path=None, extra_plots=True,
+                  require_complete=True, min_coverage=0.5, skip_station_suffix='L'):
+    """Split SAM into transient events, tremor (extended) triggers and swarm triggers.
 
-def decompose_sam(sam_obj, metric='mean', trigger_type='classicstalta', sta=1200, lta=7200, thresh_on=1.8, thresh_off=1.0, min_trigs=3, outfile=None):
+    Parameters beyond the STA/LTA settings:
+    - outfile: save the 5-panel figure here. The extra figures (timeline, intervals, correlations) go next to it
+      as ``<stem>_timeline.png`` etc. and all figures are closed. With outfile None they are shown instead.
+    - quakeml_path: where to write the QuakeML of all events. Default: ``sam_events.xml`` next to outfile, or in
+      the current directory when outfile is None.
+    - extra_plots: make the timeline, inter-event-interval and correlation figures.
+    - require_complete, min_coverage, skip_station_suffix: passed to sanitize_stream. With
+      require_complete=False, stations that cover at least min_coverage of the window are kept even if they
+      start late or end early.
+    Returns the obspy Catalog (None if no station survives sanitizing).
+    """
     raw_st = sam_obj.to_stream(metric=metric)
     sampling_interval = raw_st[0].stats.delta
     startt = min(tr.stats.starttime for tr in raw_st)
     endt = max(tr.stats.endtime for tr in raw_st)
 
     try:
-        sanitized_st = sanitize_stream(raw_st)
+        sanitized_st = sanitize_stream(raw_st, require_complete=require_complete, min_coverage=min_coverage,
+                                       skip_station_suffix=skip_station_suffix)
     except Exception as e:
         print(f"Error during sanitization: {e}")
         return
@@ -71,39 +84,23 @@ def decompose_sam(sam_obj, metric='mean', trigger_type='classicstalta', sta=1200
         trig['endtime'] = trig['time'] + trig['duration']
 
     transient_catalog = sorted(transient_catalog, key=lambda e: e['time'])
-    all_times = [e['time'] for e in transient_catalog]
-    t_min, t_max = min(all_times), max(all_times)
-
-    window_sec = 3600
-    step_sec = 60
-    time_bins = []
-    t = t_min
-    while t <= t_max:
-        time_bins.append(t)
-        t += step_sec
-
-    counts, energy = [], []
-    for t0 in time_bins:
-        t1 = min(t0 + window_sec, t_max)
-        window_events = [e for e in transient_catalog if t0 <= e['time'] < t1]
-        counts.append(len(window_events))
-        energy.append(sum((e.get('max_amplitude') or 0)**2 for e in window_events))
-
-    energy_tr = Trace()
-    energy_tr.data = np.array(energy, dtype=np.float64)
-    energy_tr.stats.starttime = time_bins[0]
-    energy_tr.stats.delta = 60.0
-
-    cft = classic_sta_lta(energy_tr.data, int(sta / sampling_interval), int(lta / sampling_interval))
-    on_off = trigger_onset(cft, thresh_on, thresh_off)
+    time_bins, counts, energy = sliding_counts_energy(transient_catalog, window_sec=3600, step_sec=60)
 
     swarm_triggers = []
+    nlta = int(lta / sampling_interval)
+    on_off = []
+    if len(energy) > nlta:
+        energy_tr = Trace(data=np.asarray(energy, dtype=np.float64))
+        energy_tr.stats.starttime = time_bins[0]
+        energy_tr.stats.delta = 60.0
+        cft = classic_sta_lta(energy_tr.data, int(sta / sampling_interval), nlta)
+        on_off = trigger_onset(cft, thresh_on, thresh_off)
     for onset, offset in on_off:
         t_on = energy_tr.stats.starttime + onset * energy_tr.stats.delta
         t_off = energy_tr.stats.starttime + offset * energy_tr.stats.delta
         swarm_triggers.append({"time": t_on, "endtime": t_off, "duration": t_off - t_on})
 
-    time_floats = [date2num(t.datetime) for t in time_bins]
+    time_floats = _mpl_times(time_bins)
 
     fig, axes = plt.subplots(5, 1, figsize=(12, 10), sharex=True)
 
@@ -141,31 +138,91 @@ def decompose_sam(sam_obj, metric='mean', trigger_type='classicstalta', sta=1200
     axes[4].xaxis.set_major_formatter(mdates.DateFormatter('%b %d\n%H:%M'))
 
     plt.tight_layout()
-    if outfile:
-        plt.savefig(outfile)
-    else:
-        plt.show()
+    _finish(fig, outfile)
 
+    if quakeml_path is None:
+        quakeml_path = Path(outfile).with_name("sam_events.xml") if outfile else Path("sam_events.xml")
     cat = save_sam_events_to_quakeml(
         transient_catalog=transient_catalog,
         extended_triggers=extended_triggers,
         swarm_triggers=swarm_triggers,
-        output_path="sam_events.xml",
+        output_path=str(quakeml_path),
         stream=sanitized_st
     )
 
-    plot_sam_event_summary(transient_catalog, extended_triggers, swarm_triggers, rsam_trace=geom_rsam)
-    plot_inter_event_intervals(transient_catalog, extended_triggers, swarm_triggers)
-
-    df = build_event_dataframe(transient_catalog, extended_triggers, swarm_triggers)
-    analyze_event_correlations(df)    
+    if extra_plots:
+        stem = (lambda tag: str(Path(outfile).with_name(f"{Path(outfile).stem}_{tag}.png"))) if outfile \
+            else (lambda tag: None)
+        _finish(plot_sam_event_summary(transient_catalog, extended_triggers, swarm_triggers, rsam_trace=geom_rsam,
+                                       show=False), stem("timeline"))
+        _finish(plot_inter_event_intervals(transient_catalog, extended_triggers, swarm_triggers, show=False),
+                stem("intervals"))
+        df = build_event_dataframe(transient_catalog, extended_triggers, swarm_triggers)
+        for tag, f in zip(("correlations", "scatter"), analyze_event_correlations(df, show=False)):
+            _finish(f, stem(tag))
 
     return cat
 
-def sanitize_stream(st, expected_sampling_rate=1 / 60.0):
+
+def _mpl_times(times):
+    """UTCDateTimes -> matplotlib date numbers, in one vectorised call."""
+    if len(times) == 0:
+        return np.zeros(0)
+    return date2num(np.array([t.datetime for t in times], dtype="datetime64[us]"))
+
+
+def _finish(fig, outfile):
+    """Save fig to outfile and close it, or show it when outfile is None."""
+    if fig is None:
+        return
+    if outfile:
+        fig.savefig(outfile)
+        plt.close(fig)
+    else:
+        plt.show()
+
+def sliding_counts_energy(transient_catalog, window_sec=3600, step_sec=60):
+    """Count and summed squared max_amplitude of transient events in sliding windows.
+
+    Bins start at the first event and step by ``step_sec`` up to the last event; each counts events with
+    ``t0 <= time < min(t0 + window_sec, t_last)`` (so, as in the original loop, the last event is never counted).
+    Returns (list of UTCDateTime bin starts, counts array, energy array). Vectorised with searchsorted on a
+    cumulative sum; same result as the original loop over bins x events.
+    """
+    if not transient_catalog:
+        return [], np.zeros(0, dtype=int), np.zeros(0)
+    t = np.array([float(e['time']) for e in transient_catalog])
+    a2 = np.array([float(e.get('max_amplitude') or 0) ** 2 for e in transient_catalog])
+    order = np.argsort(t, kind="stable")
+    t, a2 = t[order], a2[order]
+    t_min, t_max = t[0], t[-1]
+    nbins = int(np.floor((t_max - t_min) / step_sec)) + 1
+    t0 = t_min + step_sec * np.arange(nbins)
+    t1 = np.minimum(t0 + window_sec, t_max)
+    i0 = np.searchsorted(t, t0, side="left")
+    i1 = np.searchsorted(t, t1, side="left")
+    i1 = np.maximum(i1, i0)
+    cum = np.concatenate(([0.0], np.cumsum(a2)))
+    counts = i1 - i0
+    energy = cum[i1] - cum[i0]
+    t_first = transient_catalog[order[0]]['time']
+    time_bins = [t_first + step_sec * k for k in range(nbins)]
+    return time_bins, counts, energy
+
+
+def sanitize_stream(st, expected_sampling_rate=1 / 60.0, require_complete=True, min_coverage=0.5,
+                    skip_station_suffix='L'):
+    """Clean SAM traces for decompose_sam: flat runs of 60+ samples and low-diversity stretches become NaN
+    (shorter flat runs are interpolated), the trace is cut to its first..last valid sample and interior gaps
+    are interpolated.
+
+    A station is dropped when its code ends in ``skip_station_suffix`` (None keeps all), when the cut trace is
+    shorter than ``min_coverage`` of the window, or, with ``require_complete`` (the default, as before), when it
+    starts after or ends before the window. With require_complete=False traces may differ in start and length.
+    """
     st_clean = Stream()
     for tr in st:
-        if tr.stats.station[-1] == 'L':
+        if skip_station_suffix and tr.stats.station.endswith(skip_station_suffix):
             continue
         tr.stats.sampling_rate = expected_sampling_rate
         tr.data = np.nan_to_num(np.array(tr.data, dtype=np.float64), nan=0.0)
@@ -222,7 +279,7 @@ def sanitize_stream(st, expected_sampling_rate=1 / 60.0):
         tr.data = data[valid[0]:valid[-1] + 1]
         tr.stats.starttime += valid[0] * tr.stats.delta
 
-        if len(tr.data) < num_samples // 2:
+        if len(tr.data) < int(num_samples * min_coverage):
             print(f"{tr.id} has too few points — skipping.")
             st_clean.remove(tr)
             continue
@@ -232,7 +289,7 @@ def sanitize_stream(st, expected_sampling_rate=1 / 60.0):
             valid_idx = np.where(~bad)[0]
             tr.data = np.interp(np.arange(len(tr.data)), valid_idx, tr.data[valid_idx])
 
-    for tr in st_clean:
+    for tr in (st_clean if require_complete else []):
         if tr.stats.starttime > startt or tr.stats.endtime < endt:
             print(f"{tr.id} incomplete — skipping.")
             st_clean.remove(tr)
@@ -337,10 +394,20 @@ def despike_and_extract_events(st, window=9, z_thresh=1.2, max_len=3):
 
 
 def compute_geometric_mean_trace(st, trace_id="GEOMEAN"):
-    data_matrix = np.array([tr.data for tr in st])
-    safe_data = np.where(data_matrix <= 0, 1e-10, data_matrix)
-    geom_mean = np.exp(np.mean(np.log(safe_data), axis=0))
+    """Geometric mean across traces (values <= 0 count as 1e-10). Traces with the same delta but different
+    start or length are placed on a common grid and averaged over the traces present at each sample."""
     tr0 = st[0]
+    t0 = min(tr.stats.starttime for tr in st)
+    offs = [int(round((tr.stats.starttime - t0) / tr0.stats.delta)) for tr in st]
+    n = max(o + len(tr.data) for o, tr in zip(offs, st))
+    logs = np.full((len(st), n), np.nan)
+    for k, (o, tr) in enumerate(zip(offs, st)):
+        d = np.asarray(tr.data, dtype=np.float64)
+        logs[k, o:o + len(d)] = np.log(np.where(d <= 0, 1e-10, d))
+    with np.errstate(invalid="ignore"):
+        geom_mean = np.exp(np.nanmean(logs, axis=0)) if np.isnan(logs).any() else np.exp(np.mean(logs, axis=0))
+    tr0 = tr0.copy()
+    tr0.stats.starttime = t0
     net, sta, loc, cha = tr0.id.split('.')
     return Trace(
         data=geom_mean.astype(np.float32),
@@ -412,7 +479,7 @@ def save_sam_events_to_quakeml(transient_catalog, extended_triggers, swarm_trigg
             max_amp=evt.get('max_amplitude', 0.0),
             duration=duration_sec,
             station_count=evt.get('nstations'),
-            amp_method="amplitude:sam_transient"
+            amp_method="smi:local/sam/amplitude/transient"
         )
         cat.events.append(event)
 
@@ -426,7 +493,7 @@ def save_sam_events_to_quakeml(transient_catalog, extended_triggers, swarm_trigg
             event_id_prefix="tremor",
             stream_slice=slice_,
             duration=duration_sec,
-            amp_method="amplitude:sam_tremor"
+            amp_method="smi:local/sam/amplitude/tremor"
         )
         cat.events.append(event)
 
@@ -438,7 +505,7 @@ def save_sam_events_to_quakeml(transient_catalog, extended_triggers, swarm_trigg
             author="SAM Swarm",
             event_id_prefix="swarm",
             duration=duration_sec,
-            amp_method="amplitude:sam_swarm"
+            amp_method="smi:local/sam/amplitude/swarm"
         )
         cat.events.append(event)
 
@@ -447,13 +514,14 @@ def save_sam_events_to_quakeml(transient_catalog, extended_triggers, swarm_trigg
     print(f"[✓] Wrote {len(cat.events)} SAM events to {output_path}")
     return cat
 
-def plot_sam_event_summary(transient_catalog, extended_triggers, swarm_triggers, rsam_trace=None, figsize=(12, 6)):
+def plot_sam_event_summary(transient_catalog, extended_triggers, swarm_triggers, rsam_trace=None, figsize=(12, 6),
+                           show=True):
     """
     Plots a summary timeline of SAM-detected events.
     """
     fig, ax = plt.subplots(figsize=figsize)
 
-    if rsam_trace:
+    if rsam_trace is not None:
         t = rsam_trace.times("matplotlib")
         ax.plot(t, rsam_trace.data, color='lightgray', lw=1.0, label="RSAM")
 
@@ -462,10 +530,10 @@ def plot_sam_event_summary(transient_catalog, extended_triggers, swarm_triggers,
 
     labels = set()
 
-    for evt in transient_catalog:
-        t = date2num(evt['time'].datetime)
-        amp = evt.get('max_amplitude', 0.0)
-        ax.plot(t, amp, 'o', color='orange', markersize=4, label=label_once('Transient', labels))
+    if transient_catalog:  # one scatter call, not one plot call per event
+        t = _mpl_times([evt['time'] for evt in transient_catalog])
+        amp = np.array([evt.get('max_amplitude') or 0.0 for evt in transient_catalog], dtype=float)
+        ax.plot(t, amp, 'o', color='orange', markersize=4, linestyle='none', label='Transient')
         labels.add('Transient')
 
     for trig in extended_triggers:
@@ -481,11 +549,13 @@ def plot_sam_event_summary(transient_catalog, extended_triggers, swarm_triggers,
     ax.set(title="SAM Event Timeline", ylabel="Amplitude (arbitrary units)", xlabel="Time (UTC)")
     ax.xaxis.set_major_formatter(mdates.DateFormatter('%b %d\n%H:%M'))
     ax.grid(True)
-    ax.legend()
+    ax.legend(loc='upper left')
     plt.tight_layout()
-    plt.show()
+    if show:
+        plt.show()
+    return fig
 
-def plot_inter_event_intervals(transient_catalog, extended_triggers, swarm_triggers):
+def plot_inter_event_intervals(transient_catalog, extended_triggers, swarm_triggers, show=True):
     def compute_intervals(times):
         return [(t2 - t1) for t1, t2 in zip(times[:-1], times[1:])], times[1:]
 
@@ -566,7 +636,9 @@ def plot_inter_event_intervals(transient_catalog, extended_triggers, swarm_trigg
 
     plt.xlabel("Time (UTC)")
     plt.tight_layout()
-    plt.show()
+    if show:
+        plt.show()
+    return fig
 
 
 
@@ -621,29 +693,36 @@ def build_event_dataframe(transient_catalog, extended_triggers, swarm_triggers):
     df['interval'] = df['time'].diff().dt.total_seconds()
     return df.reset_index(drop=True)  
 
-def analyze_event_correlations(df):
-    # Drop rows with any missing numeric values
-    numeric_df = df[['duration', 'amplitude', 'energy', 'interval']].dropna()
-
-    # Correlation matrix
+def analyze_event_correlations(df, show=True):
+    """Print the correlation matrix of duration, amplitude, energy and interval, and plot it as a heatmap and a
+    scatter matrix (matplotlib only). Returns (heatmap figure, scatter figure); None for either if there is
+    too little data."""
+    numeric_df = df[['duration', 'amplitude', 'energy', 'interval']].apply(pd.to_numeric, errors='coerce').dropna()
+    if len(numeric_df) < 3:
+        print("Too few complete events for correlations.")
+        return None, None
     corr = numeric_df.corr()
     print("\nCorrelation Matrix:\n", corr.round(3))
 
-    # Optional: visualise as heatmap
-    import seaborn as sns
-    import matplotlib.pyplot as plt
+    fig1, ax = plt.subplots(figsize=(6, 5))
+    im = ax.imshow(corr.to_numpy(), cmap="coolwarm", vmin=-1, vmax=1)
+    ax.set_xticks(range(len(corr)), corr.columns, rotation=45, ha="right")
+    ax.set_yticks(range(len(corr)), corr.index)
+    for i in range(len(corr)):
+        for j in range(len(corr)):
+            v = corr.iat[i, j]
+            ax.text(j, i, "" if np.isnan(v) else f"{v:.2f}", ha="center", va="center", fontsize=9)
+    fig1.colorbar(im, ax=ax)
+    ax.set_title("Correlation Matrix of Event Metrics")
+    fig1.tight_layout()
 
-    plt.figure(figsize=(6, 5))
-    sns.heatmap(corr, annot=True, cmap="coolwarm", fmt=".2f")
-    plt.title("Correlation Matrix of Event Metrics")
-    plt.tight_layout()
-    plt.show()
+    axes = pd.plotting.scatter_matrix(numeric_df, figsize=(8, 8), diagonal='hist', alpha=0.6)
+    fig2 = axes[0, 0].figure
+    fig2.suptitle("Scatter Matrix of Duration, Amplitude, Energy, Interval")
+    if show:
+        plt.show()
+    return fig1, fig2
 
-    # Pairwise scatter plots
-    pd.plotting.scatter_matrix(numeric_df, figsize=(8, 8), diagonal='kde', alpha=0.6)
-    plt.suptitle("Scatter Matrix of Duration, Amplitude, Energy, Interval")
-    plt.tight_layout()
-    plt.show()
 
 if __name__ == "__main__":
     dropbox_path = os.path.expanduser('~/Dropbox')

@@ -3,7 +3,8 @@ import numpy as np
 import pytest
 from obspy import Stream, Trace, UTCDateTime
 
-from flovopy.processing.sam_decomposition import despike_and_extract_events, _short_runs
+from flovopy.processing.sam_decomposition import (
+    compute_geometric_mean_trace, decompose_sam, despike_and_extract_events, sliding_counts_energy, _short_runs)
 
 
 def _reference_clean(data, window=9, z_thresh=1.2, max_len=3):
@@ -58,3 +59,81 @@ def test_matches_reference_loop(seed):
 def test_short_runs_edges():
     m = np.array([1, 0, 1, 1, 1, 1, 0, 1, 1, 0, 1, 1], bool)
     assert _short_runs(m, 3) == [(0, 1), (7, 9)]
+
+
+# ---------------------------------------------------------------- sliding hourly counts / energy
+
+def _reference_counts_energy(catalog, window_sec=3600, step_sec=60):
+    """The original loop over bins x events (flovopy before 2027-01)."""
+    catalog = sorted(catalog, key=lambda e: e['time'])
+    times = [e['time'] for e in catalog]
+    t_min, t_max = min(times), max(times)
+    bins, t = [], t_min
+    while t <= t_max:
+        bins.append(t)
+        t += step_sec
+    counts, energy = [], []
+    for t0 in bins:
+        t1 = min(t0 + window_sec, t_max)
+        w = [e for e in catalog if t0 <= e['time'] < t1]
+        counts.append(len(w))
+        energy.append(sum((e.get('max_amplitude') or 0) ** 2 for e in w))
+    return bins, counts, energy
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_sliding_counts_energy_matches_loop(seed):
+    rng = np.random.default_rng(seed)
+    t0 = UTCDateTime(1997, 6, 1)
+    offs = np.sort(rng.choice(3 * 1440, 400, replace=False)) * 60.0  # whole minutes, like SAM
+    offs[5] = offs[4]  # two events in the same minute
+    cat = [{'time': t0 + o, 'max_amplitude': (None if k % 17 == 0 else float(rng.uniform(1, 1e3)))}
+           for k, o in enumerate(offs)]
+    rng.shuffle(cat)
+    rb, rc, re = _reference_counts_energy(cat)
+    b, c, e = sliding_counts_energy(cat)
+    assert b == rb
+    np.testing.assert_array_equal(c, rc)
+    np.testing.assert_allclose(e, re, rtol=1e-9, atol=1e-6)
+
+
+def test_sliding_counts_energy_empty():
+    b, c, e = sliding_counts_energy([])
+    assert b == [] and len(c) == 0 and len(e) == 0
+
+
+# ---------------------------------------------------------------- geometric mean, end to end
+
+def test_geometric_mean_unequal_traces():
+    t0 = UTCDateTime(2000, 1, 1)
+    a = Trace(np.full(10, 4.0), header=dict(station="A", starttime=t0, delta=60.0))
+    b = Trace(np.full(6, 16.0), header=dict(station="B", starttime=t0 + 120, delta=60.0))
+    g = compute_geometric_mean_trace(Stream([a, b]))
+    assert g.stats.npts == 10 and g.stats.starttime == t0
+    np.testing.assert_allclose(g.data[:2], 4.0)
+    np.testing.assert_allclose(g.data[2:8], 8.0, rtol=1e-6)
+    np.testing.assert_allclose(g.data[8:], 4.0)
+
+
+def test_decompose_sam_writes_next_to_outfile(tmp_path, monkeypatch):
+    import matplotlib
+    matplotlib.use("Agg")
+    from flovopy.processing.sam import RSAM
+    monkeypatch.chdir(tmp_path)  # nothing may land in the cwd except via outfile
+    rng = np.random.default_rng(3)
+    n = 4 * 1440
+    t = UTCDateTime(1997, 6, 1).timestamp + 60.0 * np.arange(n)
+    base = 100 * (1 + 0.8 * (np.sin(2 * np.pi * np.arange(n) / 500.0) > 0.7))
+    spikes = rng.choice(n - 5, 150, replace=False)
+    dfs = {}
+    for k in range(4):
+        x = base * np.exp(0.05 * rng.standard_normal(n))
+        x[spikes] += rng.uniform(200, 800, len(spikes))
+        dfs[f"MV.S{k}..SHZ"] = __import__("pandas").DataFrame({"time": t, "mean": x})
+    out = tmp_path / "res"
+    out.mkdir()
+    cat = decompose_sam(RSAM(dataframes=dfs), outfile=str(out / "d.png"))
+    assert cat is not None and len(cat) > 0
+    names = sorted(p.name for p in out.iterdir())
+    assert "sam_events.xml" in names and "d.png" in names and "d_timeline.png" in names
+    assert not (tmp_path / "sam_events.xml").exists()
