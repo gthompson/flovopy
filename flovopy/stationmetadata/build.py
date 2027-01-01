@@ -18,12 +18,9 @@ from flovopy.stationmetadata.infrabsu import (
     get_infrabsu_centaur,
 )
 from collections import defaultdict
+from flovopy.stationmetadata.nrl import CENTAUR_INPUT_RANGES_VPP, get_nrl, nrl_response, nrl_v2_keys
 from flovopy.stationmetadata.sensors import ChaparralM25
 
-# Centaur input ranges (peak-to-peak volts) that the NRL has responses for.
-#   40 Vpp -> preamp x1  -> 4.0e5 counts/V
-#    1 Vpp -> preamp x40 -> 1.6e7 counts/V
-CENTAUR_INPUT_RANGES_VPP = (1.0, 40.0)
 
 
 def centaur_input_range(row) -> float:
@@ -101,17 +98,12 @@ def NRL2inventory(
         chans = [chans]
 
     print(f"[INFO] NRL2inventory: Building inventory for {net}.{sta}.{loc} with channels: {chans}")
-    if nrl_path and os.path.isdir(nrl_path):
-        try:
-            nrl = NRL(nrl_path)
-        except Exception as e:
-            print(f"[ERROR] Failed to load local NRL from {nrl_path}: {e}")
-            nrl = NRL("http://ds.iris.edu/NRL/")
-    else:
-        nrl = NRL("http://ds.iris.edu/NRL/")
+    nrl = get_nrl(nrl_path)
 
-    # Datalogger NRL keys
-    if datalogger == 'Centaur':
+    if getattr(nrl, "_nrl_version", 1) == 2:
+        datalogger_keys, sensor_keys = nrl_v2_keys(datalogger, sensor, Vpp, fsamp)
+    # Datalogger NRL keys (NRLv1)
+    elif datalogger == 'Centaur':
         if Vpp == 40:
             datalogger_keys = ['Nanometrics', 'Centaur', '40 Vpp (1)', 'Off', 'Linear phase', f"{int(fsamp)}"]
         elif Vpp == 1:
@@ -123,8 +115,10 @@ def NRL2inventory(
     else:
         raise ValueError(f"Unsupported datalogger: {datalogger}")
 
-    # Sensor NRL keys
-    if sensor == 'TCP':
+    # Sensor NRL keys (NRLv1)
+    if getattr(nrl, "_nrl_version", 1) == 2:
+        pass
+    elif sensor == 'TCP':
         sensor_keys = ['Nanometrics', 'Trillium Compact 120 (Vault, Posthole, OBS)', '754 V/m/s']
     elif sensor == 'L-22':
         sensor_keys = ['Sercel/Mark Products', 'L-22D', '2200 Ohms', '10854 Ohms']
@@ -136,7 +130,10 @@ def NRL2inventory(
         raise ValueError(f"Unsupported sensor: {sensor}")
 
     try:
-        thisresponse = nrl.get_response(sensor_keys=sensor_keys, datalogger_keys=datalogger_keys)
+        if getattr(nrl, "_nrl_version", 1) == 2:
+            thisresponse = nrl_response(nrl, sensor_keys, datalogger_keys, fsamp)
+        else:
+            thisresponse = nrl.get_response(sensor_keys=sensor_keys, datalogger_keys=datalogger_keys)
     except Exception as e:
         print(f"[WARNING] NRL lookup failed for {net}.{sta}.{loc} ({sensor}): {e}")
 

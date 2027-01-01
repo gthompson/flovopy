@@ -378,19 +378,22 @@ def get_infrabsu_centaur(
 
     sensor_resp = copy.deepcopy(chan.response)
 
-    # NRL selection
-    if vpp == 40:
+    # NRL selection (local NRLv2 preferred; the online NRLv1 is gone)
+    from flovopy.stationmetadata.nrl import get_nrl, nrl_v2_keys
+    nrl = get_nrl(nrl_path)
+    if getattr(nrl, "_nrl_version", 1) == 2:
+        dl_keys, dummy_sensor_keys = nrl_v2_keys('Centaur', 'TCP', vpp, fsamp)
+    elif vpp == 40:
         dl_keys = ['Nanometrics', 'Centaur', '40 Vpp (1)', 'Off', 'Linear phase', f"{int(fsamp)}"]
+        dummy_sensor_keys = ['Nanometrics', 'Trillium Compact 120 (Vault, Posthole, OBS)', '754 V/m/s']
     elif vpp == 1:
         dl_keys = ['Nanometrics', 'Centaur', '1 Vpp (40)', 'Off', 'Linear phase', f"{int(fsamp)}"]
+        dummy_sensor_keys = ['Nanometrics', 'Trillium Compact 120 (Vault, Posthole, OBS)', '754 V/m/s']
     else:
         raise ValueError(f"Unsupported Vpp: {vpp}. Expected 40 or 1.")
 
-    dummy_sensor_keys = ['Nanometrics', 'Trillium Compact 120 (Vault, Posthole, OBS)', '754 V/m/s']
-
     if verbose:
-        print(f"[INFO] Querying NRL ({nrl_path or 'remote'}) for Centaur fsamp={fsamp}, Vpp={vpp}")
-    nrl = NRL(nrl_path) if nrl_path else NRL()
+        print(f"[INFO] Querying NRL (v{getattr(nrl, '_nrl_version', 1)}) for Centaur fsamp={fsamp}, Vpp={vpp}")
     centaur_resp = nrl.get_response(sensor_keys=dummy_sensor_keys, datalogger_keys=dl_keys)
 
     stages = getattr(centaur_resp, "response_stages", None)
