@@ -240,34 +240,56 @@ def sanitize_stream(st, expected_sampling_rate=1 / 60.0):
     return st_clean
 
 
+def _running_median_std(data, window):
+    """Median and population std of data[i-window : i+window+1], with reflect padding (as np.pad 'reflect')."""
+    w = 2 * window + 1
+    padded = np.pad(data, window, mode="reflect")
+    med = np.empty(len(data))
+    std = np.empty(len(data))
+    chunk = max(1, 4_000_000 // w)  # bound memory to ~32 MB per block
+    for i0 in range(0, len(data), chunk):
+        i1 = min(len(data), i0 + chunk)
+        win = np.lib.stride_tricks.sliding_window_view(padded[i0:i1 + w - 1], w)
+        med[i0:i1] = np.median(win, axis=1)
+        std[i0:i1] = np.std(win, axis=1)
+    return med, std
+
+
+def _short_runs(mask, max_len):
+    """(start, end) index pairs of True runs in mask of length 1..max_len. A run still open at the end of the
+    array is not returned (it has no end), matching the original loop."""
+    d = np.diff(np.concatenate(([0], mask.astype(np.int8), [0])))
+    starts = np.flatnonzero(d == 1)
+    ends = np.flatnonzero(d == -1)
+    if len(ends) and ends[-1] == len(mask):  # open at the end
+        starts, ends = starts[:-1], ends[:-1]
+    keep = (ends - starts) <= max_len
+    return list(zip(starts[keep].tolist(), ends[keep].tolist()))
+
+
 def despike_and_extract_events(st, window=9, z_thresh=1.2, max_len=3):
+    """Split each SAM trace into a continuous ("extended") level and short transient events.
+
+    A sample is a spike when it exceeds the running median by more than ``z_thresh`` running standard deviations,
+    both over ``2*window+1`` samples. Runs of 1..``max_len`` spike samples are events: they are replaced by linear
+    interpolation in the returned stream and grouped across stations (onsets within 60 s, at least 2 stations) into
+    the returned catalog. Vectorised; gives the same result as the original per-sample loop.
+    """
     st_clean = Stream()
     spike_times = defaultdict(list)
 
     for tr in st:
         data = tr.data.astype(np.float64)
-        padded = np.pad(data, window, mode='reflect')
-        median = np.array([np.median(padded[i:i + 2 * window + 1]) for i in range(len(data))])
-        std = np.array([np.std(padded[i:i + 2 * window + 1]) for i in range(len(data))])
+        median, std = _running_median_std(data, window)
         spike_mask = (data - median) > z_thresh * std
-
-        regions = []
-        in_spike = False
-        for i, is_spike in enumerate(spike_mask):
-            if is_spike and not in_spike:
-                start_idx = i
-                in_spike = True
-            elif not is_spike and in_spike:
-                in_spike = False
-                if 1 <= (i - start_idx) <= max_len:
-                    regions.append((start_idx, i))
+        regions = _short_runs(spike_mask, max_len)
 
         for start, end in regions:
             spike_times[tr.id].append((tr.stats.starttime + start * tr.stats.delta, end - start))
-        full_mask = np.zeros(len(data), dtype=bool)
-        for start, end in regions:
-            full_mask[start:end] = True
-        if np.any(full_mask):
+        if regions:
+            full_mask = np.zeros(len(data), dtype=bool)
+            for start, end in regions:
+                full_mask[start:end] = True
             good_idx = np.where(~full_mask)[0]
             data = np.interp(np.arange(len(data)), good_idx, data[good_idx])
 
