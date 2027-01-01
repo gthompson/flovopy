@@ -111,6 +111,19 @@ class DayFeatures:
                    peak=z["peak"], stats=stats, version=str(z["version"]) if "version" in z.files else "belham")
 
 
+def _row_nanmedian(a: np.ndarray) -> np.ndarray:
+    """np.nanmedian(a, axis=1), fast: rows without NaN (nearly all) use np.median, which is vectorised;
+    np.nanmedian along an axis loops over rows in Python (~2 s for a 100 Hz day)."""
+    out = np.full(a.shape[0], np.nan)
+    gap = np.isnan(a).any(1)
+    if (~gap).any():
+        out[~gap] = np.median(a[~gap], axis=1)
+    rows = np.flatnonzero(gap & ~np.isnan(a).all(1))
+    if rows.size:
+        out[rows] = np.nanmedian(a[rows], axis=1)
+    return out
+
+
 def _longest_runs(eq: np.ndarray) -> np.ndarray:
     """Per row of the boolean `eq` (x[i+1] == x[i]), the longest run of identical samples (= True run + 1)."""
     out = np.ones(eq.shape[0], np.int32)
@@ -187,8 +200,8 @@ def compute_day(st, day=None, seed_id: str | None = None, dt: float = DT, mincov
         stats["const_run"][have] = _longest_runs(eq)
         # spikes: only blocks with a candidate jump are searched sample by sample
         dx = np.where(mb[:, 1:] & mb[:, :-1], np.diff(xb, axis=1), np.nan)
-        med = np.nanmedian(dx, axis=1)
-        s = np.maximum(1.4826 * np.nanmedian(np.abs(dx - med[:, None]), axis=1), 1.0)
+        med = _row_nanmedian(dx)
+        s = np.maximum(1.4826 * _row_nanmedian(np.abs(dx - med[:, None])), 1.0)
         cand = np.flatnonzero((np.nan_to_num(np.abs(dx)) > spike_k * s[:, None]).any(1))
         rows = np.flatnonzero(have)
         for r in cand:
